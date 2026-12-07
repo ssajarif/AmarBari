@@ -16,6 +16,7 @@ import {
   isBiometricAvailable,
   registerBiometricCredential,
 } from '../utils/security';
+import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 
 interface SetupWizardProps {
   initialLang: Language;
@@ -453,6 +454,16 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   onChange={(e) => void handleBackupFileSelected(e)}
                 />
               </div>
+
+              <GoogleDriveBackupCard
+                lang={lang}
+                banglaNumerals={banglaNumerals}
+                restoreOnly
+                onRestoreBackup={async (payload) => {
+                  const security = await resolveStep1Security();
+                  await onImportBackup(payload, security);
+                }}
+              />
             </div>
           )}
 

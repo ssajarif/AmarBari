@@ -25,6 +25,7 @@ import {
   registerBiometricCredential,
 } from '../utils/security';
 import { ConfirmDialog } from './ConfirmDialog';
+import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
@@ -445,6 +446,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => void handleFileChosen(e)}
           />
         </div>
+
+        {/* Google Drive Backup (Optional) */}
+        <GoogleDriveBackupCard
+          lang={lang}
+          banglaNumerals={bn}
+          lastDriveBackupAt={settings.lastDriveBackupAt}
+          onDriveBackupSaved={(iso) =>
+            onUpdateSettings({ lastDriveBackupAt: iso })
+          }
+          onRestoreBackup={onImportBackup}
+        />
 
         {/* Restore from a previous day (7-day snapshots + pre-action snapshots) */}
         <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">

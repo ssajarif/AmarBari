@@ -563,13 +563,19 @@ export default function App() {
     });
   }, [data, activeProperty, selectedMonth]);
 
-  // Weekly Backup Reminder Check (> 7 days since lastExportAt & lastDriveBackupAt)
+  // Weekly Backup Reminder Check (> 7 days since most recent local export or Google Drive backup)
   const showWeeklyBackupReminder = useMemo(() => {
     if (!data || !data.settings.setupCompleted) return false;
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-    const latestBackup = data.settings.lastExportAt || data.settings.lastDriveBackupAt;
-    if (latestBackup) {
-      return Date.now() - new Date(latestBackup).getTime() > sevenDaysMs;
+    const exportTs = data.settings.lastExportAt
+      ? new Date(data.settings.lastExportAt).getTime()
+      : 0;
+    const driveTs = data.settings.lastDriveBackupAt
+      ? new Date(data.settings.lastDriveBackupAt).getTime()
+      : 0;
+    const latestBackupMs = Math.max(exportTs, driveTs);
+    if (latestBackupMs > 0) {
+      return Date.now() - latestBackupMs > sevenDaysMs;
     }
     if (data.settings.firstDataCreatedAt) {
       return (

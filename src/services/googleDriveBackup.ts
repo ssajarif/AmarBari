@@ -1,0 +1,294 @@
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+import type { FullBackupPayload } from '../types/ledger';
+
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.appdata',
+];
+
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+const auth = getAuth(app);
+
+const provider = new GoogleAuthProvider();
+for (const scope of GOOGLE_DRIVE_SCOPES) {
+  provider.addScope(scope);
+}
+provider.setCustomParameters({ prompt: 'select_account' });
+
+// In-memory access token cache ONLY (never persisted to localStorage or sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export type DriveErrorCategory =
+  | 'api_disabled'
+  | 'insufficient_permissions'
+  | 'other';
+
+export class DriveAuthExpiredError extends Error {
+  constructor() {
+    super('Google Drive session expired');
+    this.name = 'DriveAuthExpiredError';
+  }
+}
+
+export class DriveApiError extends Error {
+  readonly category: DriveErrorCategory;
+  readonly status: number;
+  readonly reason?: string;
+  readonly detail: string;
+
+  constructor(params: {
+    category: DriveErrorCategory;
+    status: number;
+    reason?: string;
+    detail: string;
+  }) {
+    super(params.detail);
+    this.name = 'DriveApiError';
+    this.category = params.category;
+    this.status = params.status;
+    this.reason = params.reason;
+    this.detail = params.detail;
+  }
+}
+
+export interface DriveBackupFileItem {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  size?: string;
+}
+
+export function initGoogleDriveAuth(
+  onAuthReady?: (user: User, token: string) => void,
+  onNeedsSignIn?: (user: User | null) => void
+) {
+  return onAuthStateChanged(auth, (user) => {
+    if (user && cachedAccessToken) {
+      onAuthReady?.(user, cachedAccessToken);
+    } else if (!isSigningIn) {
+      cachedAccessToken = null;
+      onNeedsSignIn?.(user);
+    }
+  });
+}
+
+export async function signInWithGoogleDrive(forceConsent = false): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  isSigningIn = true;
+  try {
+    provider.setCustomParameters({
+      prompt: forceConsent ? 'consent select_account' : 'select_account',
+    });
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Failed to obtain Google Drive access token');
+    }
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function signOutGoogleDrive(): Promise<void> {
+  cachedAccessToken = null;
+  await auth.signOut();
+}
+
+export function getCachedDriveAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+export function getCurrentFirebaseUser(): User | null {
+  return auth.currentUser;
+}
+
+async function throwIfDriveError(res: Response): Promise<void> {
+  if (res.status === 401) {
+    cachedAccessToken = null;
+    throw new DriveAuthExpiredError();
+  }
+  if (res.ok) return;
+
+  let reason: string | undefined;
+  let detail = `HTTP ${res.status}`;
+  try {
+    const body = (await res.json()) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        status?: string;
+      };
+    };
+    reason = body.error?.errors?.[0]?.reason || body.error?.status;
+    if (body.error?.message) {
+      detail = body.error.message;
+    }
+  } catch {
+    // Keep fallback HTTP status detail
+  }
+
+  const lowerDetail = detail.toLowerCase();
+  const lowerReason = (reason || '').toLowerCase();
+
+  if (
+    res.status === 403 &&
+    (lowerReason.includes('insufficient') ||
+      lowerDetail.includes('insufficient authentication scopes') ||
+      lowerDetail.includes('insufficient permission'))
+  ) {
+    cachedAccessToken = null;
+    throw new DriveApiError({
+      category: 'insufficient_permissions',
+      status: res.status,
+      reason,
+      detail,
+    });
+  }
+
+  if (
+    res.status === 403 &&
+    (lowerReason === 'accessnotconfigured' ||
+      lowerDetail.includes('has not been used in project') ||
+      lowerDetail.includes('is disabled'))
+  ) {
+    throw new DriveApiError({
+      category: 'api_disabled',
+      status: res.status,
+      reason,
+      detail,
+    });
+  }
+
+  throw new DriveApiError({
+    category: 'other',
+    status: res.status,
+    reason,
+    detail,
+  });
+}
+
+export async function listDriveBackups(
+  accessToken: string
+): Promise<DriveBackupFileItem[]> {
+  const params = new URLSearchParams({
+    spaces: 'appDataFolder',
+    fields: 'files(id,name,modifiedTime,size)',
+    pageSize: '20',
+  });
+
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+  await throwIfDriveError(res);
+  const json = (await res.json()) as { files?: DriveBackupFileItem[] };
+  return (json.files || [])
+    .filter((f) => f.name.endsWith('.json'))
+    .sort((a, b) => (b.modifiedTime || '').localeCompare(a.modifiedTime || ''));
+}
+
+export async function uploadDriveBackup(
+  accessToken: string,
+  payload: FullBackupPayload
+): Promise<DriveBackupFileItem> {
+  const now = new Date();
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(now.getDate()).padStart(2, '0')}-${String(
+    now.getHours()
+  ).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const fileName = `amar-bari-backup-${stamp}.json`;
+
+  const metadata = {
+    name: fileName,
+    parents: ['appDataFolder'],
+    mimeType: 'application/json',
+  };
+
+  const boundary = `amar_bari_boundary_${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(payload)}\r\n` +
+    `--${boundary}--`;
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  await throwIfDriveError(res);
+  return (await res.json()) as DriveBackupFileItem;
+}
+
+export async function downloadDriveBackup(
+  accessToken: string,
+  fileId: string
+): Promise<FullBackupPayload> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}?alt=media`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+  await throwIfDriveError(res);
+  const parsed = (await res.json()) as FullBackupPayload;
+  if (
+    !parsed ||
+    !Array.isArray(parsed.properties) ||
+    parsed.properties.length === 0 ||
+    !Array.isArray(parsed.units)
+  ) {
+    throw new Error('Invalid backup payload');
+  }
+  return parsed;
+}
+
+export async function deleteDriveBackup(
+  accessToken: string,
+  fileId: string
+): Promise<void> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+  await throwIfDriveError(res);
+}
