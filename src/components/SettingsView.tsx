@@ -803,6 +803,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
+      {/* Privacy Policy */}
+      <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-3">
+        <h2 className="text-2xl font-bold">{t(lang, 'privacyTitle')}</h2>
+        <p className="text-base text-[var(--text-secondary)]">
+          {t(lang, 'privacyBody')}
+        </p>
+        <a
+          href={`${import.meta.env.BASE_URL}privacy.html`}
+          className="inline-flex items-center justify-center min-h-[56px] px-5 rounded-xl border border-[var(--accent-primary)] bg-[var(--bg-subtle)] text-[var(--accent-primary)] font-bold text-lg"
+        >
+          {t(lang, 'privacyPolicyLink')}
+        </a>
+      </div>
+
       <ConfirmDialog
         open={!!pendingImport}
         lang={lang}

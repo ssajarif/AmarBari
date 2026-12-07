@@ -649,6 +649,21 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             </div>
           )}
         </div>
+
+        {/* Public App Overview & Privacy Policy Link (also required for OAuth verification) */}
+        <footer className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 text-center space-y-2">
+          <p className="text-base text-[var(--text-secondary)]">
+            {t(lang, 'appOverviewShort')}
+          </p>
+          <p>
+            <a
+              href={`${import.meta.env.BASE_URL}privacy.html`}
+              className="inline-flex items-center justify-center min-h-[48px] px-4 font-bold text-base text-[var(--accent-primary)] underline underline-offset-4"
+            >
+              {t(lang, 'privacyPolicyLink')}
+            </a>
+          </p>
+        </footer>
       </div>
     </div>
   );

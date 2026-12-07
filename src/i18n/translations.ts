@@ -413,6 +413,8 @@ export const STRINGS = {
 
     privacyTitle: 'Privacy Promise',
     privacyBody: 'All tenant names, National ID numbers, addresses, and payment records stay strictly on your own phone. Nothing is uploaded to any server, and tenants are never contacted automatically.',
+    privacyPolicyLink: 'Privacy Policy',
+    appOverviewShort: 'Amar Bari is an offline-first rent, utility, and tenant ledger for landlords in Bangladesh. Works offline on your phone with optional encrypted-private Google Drive backup.',
 
     // Lock Screen
     lockTitle: 'Amar Bari is Locked',
@@ -744,6 +746,8 @@ export const STRINGS = {
 
     privacyTitle: 'গোপনীয়তা প্রতিশ্রুতি',
     privacyBody: 'সব ভাড়াটিয়ার নাম, জাতীয় পরিচয়পত্র নম্বর, ঠিকানা এবং জমার হিসাব শুধুমাত্র আপনার ফোনেই থাকে। কোনো সার্ভারে পাঠানো হয় না এবং ভাড়াটিয়াদের কাছে স্বয়ংক্রিয়ভাবে কোনো বার্তা যায় না।',
+    privacyPolicyLink: 'গোপনীয়তা নীতি (Privacy Policy)',
+    appOverviewShort: 'আমার বাড়ি বাংলাদেশের বাড়িওয়ালাদের জন্য একটি সহজ অফলাইন ভাড়া, ইউটিলিটি ও ভাড়াটিয়া হিসাব রাখার অ্যাপ। সব তথ্য আপনার ফোনেই থাকে এবং চাইলে নিজের গুগল ড্রাইভে ব্যাকআপ রাখতে পারেন।',
 
     lockTitle: 'আমার বাড়ি লক করা আছে',
     lockSubtitle: 'খুলতে আপনার ৪ সংখ্যার পিন দিন',
