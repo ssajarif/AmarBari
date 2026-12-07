@@ -1,24 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Building2,
   Check,
   Download,
+  Edit3,
   Fingerprint,
   History,
   Lock,
   Moon,
+  Plus,
   ShieldCheck,
   Smartphone,
   Sun,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type {
   AppSettings,
   DataSnapshot,
   FullBackupPayload,
-  Language,
+  Property,
   ThemeMode,
+  Unit,
 } from '../types/ledger';
-import { formatDateTimeDDMMYYYY, t } from '../i18n/translations';
+import {
+  formatDateTimeDDMMYYYY,
+  formatNumber,
+  t,
+} from '../i18n/translations';
 import {
   hashPin,
   isBiometricAvailable,
@@ -30,8 +39,18 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  properties: Property[];
+  allUnits: Unit[];
   snapshots: DataSnapshot[];
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  onSwitchProperty: (propertyId: string) => Promise<void>;
+  onAddProperty: (payload: {
+    name: string;
+    address: string;
+    initialUnitsCount: number;
+  }) => Promise<void>;
+  onUpdateProperty: (property: Property) => Promise<void>;
+  onDeleteProperty: (propertyId: string) => Promise<void>;
   onExportBackup: () => Promise<void>;
   onImportBackup: (payload: FullBackupPayload) => Promise<void>;
   onRestoreSnapshot: (snapshot: DataSnapshot) => Promise<void>;
@@ -41,8 +60,14 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  properties,
+  allUnits,
   snapshots,
   onUpdateSettings,
+  onSwitchProperty,
+  onAddProperty,
+  onUpdateProperty,
+  onDeleteProperty,
   onExportBackup,
   onImportBackup,
   onRestoreSnapshot,
@@ -57,6 +82,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pin1, setPin1] = useState('');
   const [pin2, setPin2] = useState('');
   const [pinMsg, setPinMsg] = useState('');
+
+  // Multi-building management state
+  const [showAddBuilding, setShowAddBuilding] = useState(false);
+  const [newBldName, setNewBldName] = useState('');
+  const [newBldAddress, setNewBldAddress] = useState('');
+  const [newBldUnitsCount, setNewBldUnitsCount] = useState('6');
+  const [editingPropertyId, setEditingPropertyId] = useState<string | null>(null);
+  const [editBldName, setEditBldName] = useState('');
+  const [editBldAddress, setEditBldAddress] = useState('');
+  const [pendingDeleteProperty, setPendingDeleteProperty] =
+    useState<Property | null>(null);
 
   const [statusBanner, setStatusBanner] = useState('');
   const [pendingImport, setPendingImport] = useState<FullBackupPayload | null>(
@@ -245,6 +281,255 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {t(lang, 'highContrastToggle')}
           </span>
         </label>
+      </div>
+
+      {/* My Buildings (Multi-Property Manager) */}
+      <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-5">
+        <div className="space-y-1">
+          <div className="flex items-center gap-3">
+            <Building2
+              className="w-6 h-6 text-[var(--accent-primary)]"
+              aria-hidden="true"
+            />
+            <h2 className="text-2xl font-bold">
+              {t(lang, 'buildingsSectionTitle')}
+            </h2>
+          </div>
+          <p className="text-base text-[var(--text-secondary)]">
+            {t(lang, 'buildingsSectionHint')}
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          {properties.map((prop) => {
+            const isActive = prop.id === settings.activePropertyId;
+            const unitCount = allUnits.filter(
+              (u) => u.propertyId === prop.id && !u.isHidden
+            ).length;
+            const isEditing = editingPropertyId === prop.id;
+
+            return (
+              <div
+                key={prop.id}
+                className={`p-4 rounded-xl border-2 space-y-3 ${
+                  isActive
+                    ? 'border-[var(--accent-primary)] bg-[var(--bg-subtle)]'
+                    : 'border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)]'
+                }`}
+              >
+                {isEditing ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!editBldName.trim()) return;
+                      void onUpdateProperty({
+                        ...prop,
+                        name: editBldName.trim(),
+                        address: editBldAddress.trim(),
+                      }).then(() => {
+                        setEditingPropertyId(null);
+                        setStatusBanner(t(lang, 'buildingUpdatedSuccess'));
+                      });
+                    }}
+                    className="space-y-3"
+                  >
+                    <div>
+                      <label className="block text-base font-bold mb-1">
+                        {t(lang, 'buildingNameLabel')} *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editBldName}
+                        onChange={(e) => setEditBldName(e.target.value)}
+                        className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xl font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-base font-bold mb-1">
+                        {t(lang, 'buildingAddressLabel')} ({t(lang, 'optional')})
+                      </label>
+                      <input
+                        type="text"
+                        value={editBldAddress}
+                        onChange={(e) => setEditBldAddress(e.target.value)}
+                        className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-lg"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingPropertyId(null)}
+                        className="min-h-[56px] px-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base"
+                      >
+                        {t(lang, 'cancel')}
+                      </button>
+                      <button
+                        type="submit"
+                        className="min-h-[56px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-base"
+                      >
+                        {t(lang, 'save')}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-xl font-bold break-words">
+                            {prop.name}
+                          </h3>
+                          {isActive && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)] text-sm font-bold">
+                              <Check className="w-4 h-4" aria-hidden="true" />
+                              <span>{t(lang, 'activeBuildingTag')}</span>
+                            </span>
+                          )}
+                        </div>
+                        {prop.address && (
+                          <p className="text-base text-[var(--text-secondary)]">
+                            {prop.address}
+                          </p>
+                        )}
+                        <p className="text-base font-semibold text-[var(--text-secondary)] tabular-nums mt-0.5">
+                          {formatNumber(unitCount, bn)} {t(lang, 'unitsCountTag')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {!isActive && (
+                        <button
+                          type="button"
+                          onClick={() => void onSwitchProperty(prop.id)}
+                          className="min-h-[56px] px-4 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-base"
+                        >
+                          {t(lang, 'switchToBuildingBtn')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPropertyId(prop.id);
+                          setEditBldName(prop.name);
+                          setEditBldAddress(prop.address);
+                        }}
+                        className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base flex items-center gap-1.5"
+                      >
+                        <Edit3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{t(lang, 'edit')}</span>
+                      </button>
+                      {properties.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteProperty(prop)}
+                          className="min-h-[56px] px-4 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-bold text-base flex items-center gap-1.5"
+                        >
+                          <Trash2
+                            className="w-4 h-4 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{t(lang, 'deleteBuildingBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {!showAddBuilding ? (
+          <button
+            type="button"
+            onClick={() => {
+              setNewBldName('');
+              setNewBldAddress('');
+              setNewBldUnitsCount('6');
+              setShowAddBuilding(true);
+            }}
+            className="w-full min-h-[58px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2"
+          >
+            <Plus className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'addBuildingBtn')}</span>
+          </button>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newBldName.trim()) return;
+              const count = Math.min(
+                60,
+                Math.max(0, Math.round(Number(newBldUnitsCount) || 0))
+              );
+              void onAddProperty({
+                name: newBldName.trim(),
+                address: newBldAddress.trim(),
+                initialUnitsCount: count,
+              }).then(() => {
+                setShowAddBuilding(false);
+                setStatusBanner(t(lang, 'buildingAddedSuccess'));
+              });
+            }}
+            className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] space-y-4"
+          >
+            <div>
+              <label className="block text-base font-bold mb-1">
+                {t(lang, 'buildingNameLabel')} *
+              </label>
+              <input
+                type="text"
+                required
+                value={newBldName}
+                onChange={(e) => setNewBldName(e.target.value)}
+                placeholder={t(lang, 'buildingNamePlaceholder')}
+                className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-base font-bold mb-1">
+                {t(lang, 'buildingAddressLabel')} ({t(lang, 'optional')})
+              </label>
+              <input
+                type="text"
+                value={newBldAddress}
+                onChange={(e) => setNewBldAddress(e.target.value)}
+                placeholder={t(lang, 'buildingAddressPlaceholder')}
+                className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-base font-bold mb-1">
+                {t(lang, 'initialUnitsCountLabel')}
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={newBldUnitsCount}
+                onChange={(e) => setNewBldUnitsCount(e.target.value)}
+                className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xl font-bold tabular-nums"
+              />
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAddBuilding(false)}
+                className="min-h-[56px] px-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-lg"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                type="submit"
+                className="flex-1 min-h-[56px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg"
+              >
+                {t(lang, 'saveBuildingBtn')}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* App Lock & Security */}
@@ -574,6 +859,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onConfirm={() => {
           setConfirmReset(false);
           void onResetApp();
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!pendingDeleteProperty}
+        lang={lang}
+        title={t(lang, 'deleteBuildingBtn')}
+        message={t(lang, 'confirmDeleteBuilding').replace(
+          '{name}',
+          pendingDeleteProperty?.name || ''
+        )}
+        onCancel={() => setPendingDeleteProperty(null)}
+        onConfirm={() => {
+          const target = pendingDeleteProperty;
+          setPendingDeleteProperty(null);
+          if (target) {
+            void onDeleteProperty(target.id).then(() =>
+              setStatusBanner(t(lang, 'buildingDeletedSuccess'))
+            );
+          }
         }}
       />
     </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
+  ChevronDown,
   Download,
   Home,
   LayoutGrid,
@@ -586,6 +587,120 @@ export default function App() {
     return false;
   }, [data]);
 
+  // Property (Multi-Building) Handlers
+  const handleSwitchProperty = async (propertyId: string) => {
+    setSubScreen({ type: 'none' });
+    setActivePastTenantsUnitId(null);
+    setActiveReceipt(null);
+    setActiveReportModal(null);
+    await handleUpdateSettings({ activePropertyId: propertyId });
+  };
+
+  const handleAddProperty = async (payload: {
+    name: string;
+    address: string;
+    initialUnitsCount: number;
+  }) => {
+    if (!data) return;
+    const now = new Date().toISOString();
+    const stamp = Date.now();
+    const newProperty: Property = {
+      id: `prop_${stamp}`,
+      name: payload.name,
+      address: payload.address,
+      createdAt: now,
+    };
+    const newUnits: Unit[] = [];
+    for (let i = 0; i < payload.initialUnitsCount; i++) {
+      newUnits.push({
+        id: `unit_${stamp}_${i}`,
+        propertyId: newProperty.id,
+        name: `U${i + 1}`,
+        sortOrder: i,
+        isHidden: false,
+      });
+    }
+    await putInStore('properties', newProperty);
+    if (newUnits.length > 0) {
+      await putManyInStore('units', newUnits);
+    }
+    setSubScreen({ type: 'none' });
+    await saveSettings({
+      ...data.settings,
+      activePropertyId: newProperty.id,
+    });
+    await reloadData();
+  };
+
+  const handleUpdateProperty = async (property: Property) => {
+    await putInStore('properties', property);
+    await reloadData();
+  };
+
+  const handleDeleteProperty = async (propertyId: string) => {
+    if (!data || data.properties.length <= 1) return;
+    const target = data.properties.find((p) => p.id === propertyId);
+    if (!target) return;
+
+    await createSnapshot(
+      'pre_action',
+      `${data.settings.language === 'bn' ? 'বাড়ি মুছে ফেলার আগে' : 'Before removing building'} (${target.name})`
+    );
+
+    const unitIds = new Set(
+      data.units.filter((u) => u.propertyId === propertyId).map((u) => u.id)
+    );
+    const deletedLeases = data.leases.filter((l) => unitIds.has(l.unitId));
+    const leaseIds = new Set(deletedLeases.map((l) => l.id));
+    const candidateTenantIds = new Set(deletedLeases.map((l) => l.tenantId));
+    const remainingTenantIds = new Set(
+      data.leases
+        .filter((l) => !leaseIds.has(l.id))
+        .map((l) => l.tenantId)
+    );
+
+    const deletes: Array<Promise<void>> = [
+      deleteFromStore('properties', propertyId),
+    ];
+    for (const uId of unitIds) {
+      deletes.push(deleteFromStore('units', uId));
+    }
+    for (const lId of leaseIds) {
+      deletes.push(deleteFromStore('leases', lId));
+    }
+    for (const th of data.termsHistory) {
+      if (leaseIds.has(th.leaseId)) {
+        deletes.push(deleteFromStore('termsHistory', th.id));
+      }
+    }
+    for (const mc of data.monthlyCharges) {
+      if (leaseIds.has(mc.leaseId)) {
+        deletes.push(deleteFromStore('monthlyCharges', mc.id));
+      }
+    }
+    for (const pay of data.payments) {
+      if (pay.propertyId === propertyId || unitIds.has(pay.unitId)) {
+        deletes.push(deleteFromStore('payments', pay.id));
+      }
+    }
+    for (const tId of candidateTenantIds) {
+      if (!remainingTenantIds.has(tId)) {
+        deletes.push(deleteFromStore('tenants', tId));
+      }
+    }
+    await Promise.all(deletes);
+
+    const remainingProps = data.properties.filter((p) => p.id !== propertyId);
+    if (data.settings.activePropertyId === propertyId && remainingProps[0]) {
+      await saveSettings({
+        ...data.settings,
+        activePropertyId: remainingProps[0].id,
+      });
+    }
+    setSubScreen({ type: 'none' });
+    await reloadData();
+  };
+
   // Unit & Tenant Handlers
   const handleAddUnit = async (name: string) => {
     if (!activeProperty) return;
@@ -1054,8 +1169,14 @@ export default function App() {
     return (
       <SettingsView
         settings={data.settings}
+        properties={data.properties}
+        allUnits={data.units}
         snapshots={data.snapshots}
         onUpdateSettings={handleUpdateSettings}
+        onSwitchProperty={handleSwitchProperty}
+        onAddProperty={handleAddProperty}
+        onUpdateProperty={handleUpdateProperty}
+        onDeleteProperty={handleDeleteProperty}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
         onRestoreSnapshot={handleRestoreSnapshot}
@@ -1093,14 +1214,35 @@ export default function App() {
       {/* Top Header */}
       <header className="border-b border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className="w-11 h-11 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Home className="w-6 h-6" aria-hidden="true" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-xl sm:text-2xl font-bold truncate">
-                {activeProperty.name}
-              </h1>
+            <div className="min-w-0 flex-1 max-w-sm">
+              {data.properties.length > 1 ? (
+                <div className="relative flex items-center">
+                  <select
+                    aria-label={t(lang, 'switchBuildingLabel')}
+                    value={activeProperty.id}
+                    onChange={(e) => void handleSwitchProperty(e.target.value)}
+                    className="w-full min-h-[48px] pl-3 pr-9 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-lg sm:text-xl font-bold appearance-none truncate cursor-pointer"
+                  >
+                    {data.properties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="w-5 h-5 pointer-events-none absolute right-2.5 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                </div>
+              ) : (
+                <h1 className="text-xl sm:text-2xl font-bold truncate">
+                  {activeProperty.name}
+                </h1>
+              )}
             </div>
           </div>
 
