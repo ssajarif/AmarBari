@@ -6,10 +6,10 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
     />
-    <title>Amar Bari — আমার বাড়ি</title>
-    <meta name="description" content="Simple offline-first apartment rent, utility, and tenant tracker for landlords in Bangladesh." />
-    <meta property="og:title" content="Amar Bari — আমার বাড়ি" />
-    <meta property="og:description" content="Simple offline-first apartment rent, utility, and tenant tracker for landlords in Bangladesh." />
+    <title>Amar Bari</title>
+    <meta name="description" content="Amar Bari is a free, offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh, with optional Google Drive backup." />
+    <meta property="og:title" content="Amar Bari" />
+    <meta property="og:description" content="Offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="google-site-verification" content="CCmC76ujGo_JjqYaP-BM0cPGYk9yjhkesvcY4tw5CSc" />
@@ -28,7 +28,24 @@
     />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main style="max-width:680px;margin:40px auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;color:#1C1917;line-height:1.6;">
+        <h1 style="margin:0 0 8px;font-size:28px;color:#065F46;">Amar Bari</h1>
+        <p style="margin:0 0 16px;font-size:17px;">
+          Amar Bari is an offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh.
+          No account or login is required to use the app—all building, unit, tenant, and payment records are saved directly on your device.
+        </p>
+        <ul style="margin:0 0 16px;padding-left:20px;">
+          <li>Manage multiple buildings and apartment units with clear paid/due statuses.</li>
+          <li>Track monthly rent, water, electricity, gas, service charges, and security deposits.</li>
+          <li>Generate payment receipts and monthly/yearly CSV &amp; PDF reports.</li>
+          <li>Optional private backup to your own Google Drive (<code>appDataFolder</code>).</li>
+        </ul>
+        <p style="margin:0;">
+          <a href="./privacy.html" style="color:#065F46;font-weight:700;">Privacy Policy</a>
+        </p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

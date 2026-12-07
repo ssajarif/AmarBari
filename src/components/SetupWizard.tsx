@@ -213,19 +213,36 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4 sm:p-8 flex flex-col items-center justify-start">
       <div className="w-full max-w-2xl">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] flex items-center justify-center">
               <Home className="w-7 h-7" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">{t(lang, 'setupWelcome')}</h1>
+              <h1 className="text-2xl font-bold">{t(lang, 'appName')}</h1>
               <p className="text-base text-[var(--text-secondary)]">
-                {t(lang, 'setupStepOf')} {formatNumber(step, banglaNumerals)}{' '}
-                {t(lang, 'of')} {formatNumber(3, banglaNumerals)}
+                {t(lang, 'appSubtitle')} · {t(lang, 'setupStepOf')}{' '}
+                {formatNumber(step, banglaNumerals)} {t(lang, 'of')}{' '}
+                {formatNumber(3, banglaNumerals)}
               </p>
             </div>
           </div>
+          <a
+            href={`${import.meta.env.BASE_URL}privacy.html`}
+            className="min-h-[48px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent-primary)] font-bold text-base inline-flex items-center underline underline-offset-4"
+          >
+            {t(lang, 'privacyPolicyLink')}
+          </a>
+        </div>
+
+        {/* Public Product Overview (visible without sign-in) */}
+        <div className="mb-5 rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-4 sm:p-5 space-y-2">
+          <p className="text-base sm:text-lg text-[var(--text-primary)] font-semibold">
+            {t(lang, 'setupWelcome')}
+          </p>
+          <p className="text-base text-[var(--text-secondary)]">
+            {t(lang, 'appOverviewShort')}
+          </p>
         </div>
 
         {/* Step Card */}
@@ -241,10 +258,6 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
           {step === 1 && (
             <div className="space-y-6">
-              <p className="text-lg text-[var(--text-secondary)]">
-                {t(lang, 'setupIntro')}
-              </p>
-
               <div>
                 <h2 className="text-2xl font-bold mb-3">
                   {t(lang, 'chooseLanguage')}

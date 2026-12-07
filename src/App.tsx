@@ -944,8 +944,13 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] text-xl font-bold">
-        Amar Bari...
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-6 text-center">
+        <div className="space-y-2">
+          <h1 className="text-2xl font-bold">Amar Bari</h1>
+          <p className="text-base text-[var(--text-secondary)]">
+            Building Rent &amp; Utility Book
+          </p>
+        </div>
       </div>
     );
   }
