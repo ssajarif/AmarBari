@@ -1,0 +1,8 @@
+{
+  "name": "Amar Bari (আমার বাড়ি)",
+  "description": "Offline-first, elderly-friendly apartment rent and utility ledger for landlords in Bangladesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

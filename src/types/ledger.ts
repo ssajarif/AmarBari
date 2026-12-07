@@ -1,0 +1,169 @@
+export type Language = 'en' | 'bn';
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type PaymentStatus = 'paid' | 'partly_paid' | 'unpaid';
+
+export type GridColumns = number;
+
+export interface Property {
+  id: string;
+  name: string;
+  address: string;
+  createdAt: string;
+}
+
+export interface Unit {
+  id: string;
+  propertyId: string;
+  name: string;
+  sortOrder: number;
+  isHidden: boolean;
+}
+
+export interface Tenant {
+  id: string;
+  name: string;
+  nidNumber: string;
+  phone: string;
+  permanentAddress: string;
+  photoId?: string;
+}
+
+export interface Lease {
+  id: string;
+  unitId: string;
+  tenantId: string;
+  startDate: string; // YYYY-MM-DD (required)
+  endDate?: string; // YYYY-MM-DD (optional)
+  trackingStartMonth: string; // YYYY-MM (default current month when added)
+  openingBalance: number; // whole integer Taka: > 0 means previous dues, < 0 means advance credit
+  depositAmount: number;
+  depositDate?: string;
+  depositStatus: 'held' | 'returned' | 'partial_deducted';
+  depositReturnedAmount?: number;
+  depositReturnDate?: string;
+  depositNote?: string;
+  status: 'active' | 'closed';
+  closedAt?: string;
+}
+
+export interface TermsBreakdown {
+  rent: number;
+  water: number;
+  electricity: number;
+  gas: number;
+  cleaner: number;
+  others: number;
+}
+
+export interface LeaseTermsHistory extends TermsBreakdown {
+  id: string;
+  leaseId: string;
+  effectiveFromMonth: string; // YYYY-MM
+}
+
+export interface MonthlyCharge extends TermsBreakdown {
+  id: string;
+  leaseId: string;
+  month: string; // YYYY-MM
+  adjustmentNote?: string;
+}
+
+export interface Payment {
+  id: string;
+  leaseId: string;
+  unitId: string;
+  propertyId: string;
+  month: string; // YYYY-MM
+  amount: number; // whole integer Taka
+  date: string; // YYYY-MM-DD
+  note?: string;
+  receiptPhotoIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PhotoAsset {
+  id: string;
+  dataUrl: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface AppSettings {
+  id: 'app_settings';
+  setupCompleted: boolean;
+  language: Language;
+  banglaNumerals: boolean;
+  themeMode: ThemeMode;
+  highContrast: boolean;
+  gridColumns: GridColumns;
+  activePropertyId: string | null;
+  pinHash: string | null;
+  biometricEnabled: boolean;
+  biometricCredentialId: string | null;
+  autoLockMinutes: number; // 0 = immediate when backgrounded, 1, 5, 15, -1 = never
+  lastExportAt: string | null;
+  lastDriveBackupAt: string | null;
+  lastDailySnapshotDate: string | null; // YYYY-MM-DD
+  firstDataCreatedAt: string | null;
+}
+
+export interface FullBackupPayload {
+  version: number;
+  exportedAt: string;
+  properties: Property[];
+  units: Unit[];
+  tenants: Tenant[];
+  leases: Lease[];
+  termsHistory: LeaseTermsHistory[];
+  monthlyCharges: MonthlyCharge[];
+  payments: Payment[];
+  photos?: PhotoAsset[];
+  settings: Partial<AppSettings>;
+}
+
+export interface DataSnapshot {
+  id: string;
+  kind: 'daily' | 'pre_action';
+  label: string;
+  dateKey: string; // YYYY-MM-DD
+  createdAt: string;
+  payload: FullBackupPayload;
+}
+
+export interface MonthlyUnitLedger {
+  unit: Unit;
+  lease: Lease;
+  tenant: Tenant;
+  month: string;
+  terms: TermsBreakdown;
+  isAdjustedThisMonth: boolean;
+  adjustmentNote?: string;
+  grossCharge: number;
+  carryIn: number; // > 0 previous dues, < 0 advance credit
+  totalPayable: number; // grossCharge + carryIn (if < 0, effective due is 0 and extra stays as credit)
+  effectiveDue: number; // max(0, totalPayable)
+  paidThisMonth: number;
+  remainingDue: number; // max(0, totalPayable - paidThisMonth)
+  advanceEnding: number; // max(0, paidThisMonth - totalPayable)
+  endingBalance: number; // totalPayable - paidThisMonth
+  status: PaymentStatus;
+  payments: Payment[];
+}
+
+export interface DashboardSummary {
+  month: string;
+  totalDue: number;
+  totalPaid: number;
+  totalPending: number;
+  totalPreviousDues: number;
+  ytdCollected: number;
+  occupiedCount: number;
+  vacantCount: number;
+  paidCount: number;
+  partlyPaidCount: number;
+  unpaidCount: number;
+  unpaidLedgers: MonthlyUnitLedger[];
+}

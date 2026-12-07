@@ -1,0 +1,1280 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CalendarDays,
+  Download,
+  Home,
+  LayoutGrid,
+  PieChart,
+  Settings as SettingsIcon,
+  Undo2,
+  WifiOff,
+} from 'lucide-react';
+import {
+  buildBackupPayload,
+  clearStore,
+  createSnapshot,
+  DEFAULT_SETTINGS,
+  deleteFromStore,
+  loadAllAppData,
+  loadSettings,
+  putInStore,
+  putManyInStore,
+  requestPersistentStorage,
+  resetAllAppData,
+  restoreFromBackupPayload,
+  saveSettings,
+  type AllAppData,
+} from './db/indexedDb';
+import { buildSampleBuildingData } from './db/sampleData';
+import {
+  buildPropertyDashboard,
+  calculateMonthlyUnitLedger,
+  getCurrentMonthKey,
+  shiftMonth,
+} from './engine/ledgerEngine';
+import { useOnlineStatus } from './hooks/usePWA';
+import { t } from './i18n/translations';
+import type {
+  AppSettings,
+  DataSnapshot,
+  FullBackupPayload,
+  GridColumns,
+  Language,
+  Lease,
+  LeaseTermsHistory,
+  MonthlyCharge,
+  MonthlyUnitLedger,
+  Payment,
+  PhotoAsset,
+  Property,
+  Tenant,
+  TermsBreakdown,
+  Unit,
+} from './types/ledger';
+import { buildYearlySummaryData } from './utils/reportExporter';
+import { LockScreen } from './components/LockScreen';
+import { SetupWizard } from './components/SetupWizard';
+import { UnitsGrid } from './components/UnitsGrid';
+import { AddTenantWizard } from './components/AddTenantWizard';
+import {
+  UnitDetailView,
+  type CloseLeasePayload,
+} from './components/UnitDetailView';
+import { MonthlyView } from './components/MonthlyView';
+import { UnitPaymentView } from './components/UnitPaymentView';
+import { DashboardView } from './components/DashboardView';
+import { SettingsView } from './components/SettingsView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { PastTenantsModal } from './components/PastTenantsModal';
+import { ReceiptPreviewModal } from './components/ReceiptPreviewModal';
+import { ReportPrintModal } from './components/ReportPrintModal';
+
+type MainTab = 'units' | 'monthly' | 'dashboard' | 'settings';
+
+type SubScreen =
+  | { type: 'none' }
+  | { type: 'add_tenant'; unitId: string }
+  | { type: 'edit_tenant'; unitId: string; tenant: Tenant }
+  | { type: 'unit_detail'; unitId: string }
+  | { type: 'unit_payment'; unitId: string };
+
+interface UndoAction {
+  message: string;
+  restore: () => Promise<void>;
+}
+
+export default function App() {
+  const [data, setData] = useState<AllAppData | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
+  const [activeTab, setActiveTab] = useState<MainTab>('units');
+  const [subScreen, setSubScreen] = useState<SubScreen>({ type: 'none' });
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    getCurrentMonthKey()
+  );
+  const [undoToast, setUndoToast] = useState<UndoAction | null>(null);
+  const [activePastTenantsUnitId, setActivePastTenantsUnitId] = useState<
+    string | null
+  >(null);
+  const [activeReceipt, setActiveReceipt] = useState<{
+    ledger: MonthlyUnitLedger;
+    payment: Payment;
+  } | null>(null);
+  const [activeReportModal, setActiveReportModal] = useState<
+    'monthly' | 'yearly' | null
+  >(null);
+  const backgroundTimestampRef = useRef<number | null>(null);
+  const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
+  const isOnline = useOnlineStatus();
+
+  const reloadData = useCallback(async () => {
+    const loaded = await loadAllAppData();
+    setData(loaded);
+    return loaded;
+  }, []);
+
+  // Initial load + persistent storage + silent daily snapshot
+  useEffect(() => {
+    void (async () => {
+      await requestPersistentStorage();
+      const loaded = await reloadData();
+      if (loaded.settings.pinHash) {
+        setIsLocked(true);
+      }
+      if (loaded.settings.setupCompleted && loaded.properties.length > 0) {
+        const label =
+          loaded.settings.language === 'bn'
+            ? 'দৈনিক স্বয়ংক্রিয় ব্যাকআপ'
+            : 'Daily automatic copy';
+        await createSnapshot('daily', label);
+        await reloadData();
+      }
+    })();
+  }, [reloadData]);
+
+  // Apply Light / Dark / System & High-Contrast classes on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    const mode = data?.settings.themeMode || 'light';
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const applyTheme = () => {
+      const isDark =
+        mode === 'dark' || (mode === 'system' && media.matches);
+      if (isDark) {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
+
+      if (data?.settings.highContrast) {
+        root.classList.add('high-contrast');
+      } else {
+        root.classList.remove('high-contrast');
+      }
+
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', isDark ? '#141210' : '#065F46');
+      }
+    };
+
+    applyTheme();
+    media.addEventListener('change', applyTheme);
+    return () => media.removeEventListener('change', applyTheme);
+  }, [data?.settings.themeMode, data?.settings.highContrast]);
+
+  // Auto-lock when returning from background after configured timeout
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!data?.settings.pinHash) return;
+      const autoLockMins = data.settings.autoLockMinutes;
+      if (autoLockMins < 0) return;
+
+      if (document.visibilityState === 'hidden') {
+        backgroundTimestampRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (backgroundTimestampRef.current !== null) {
+          const elapsedMs = Date.now() - backgroundTimestampRef.current;
+          if (elapsedMs >= autoLockMins * 60 * 1000) {
+            setIsLocked(true);
+          }
+          backgroundTimestampRef.current = null;
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [data?.settings.pinHash, data?.settings.autoLockMinutes]);
+
+  // Hide mobile bottom navigation bar only when virtual keyboard is open (text input focused)
+  useEffect(() => {
+    const isTextInputElement = (el: Element | null): boolean => {
+      if (!el) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return ![
+          'checkbox',
+          'radio',
+          'file',
+          'button',
+          'submit',
+          'reset',
+          'range',
+          'color',
+        ].includes(type);
+      }
+      return false;
+    };
+
+    const getViewportHeight = () =>
+      window.visualViewport ? window.visualViewport.height : window.innerHeight;
+
+    let lastWidth = window.innerWidth;
+    let prevHeight = getViewportHeight();
+    let blurTimer: number | null = null;
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (isTextInputElement(e.target as Element | null)) {
+        prevHeight = getViewportHeight();
+        setIsMobileKeyboardOpen(true);
+      }
+    };
+
+    const onFocusOut = () => {
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+      }
+      blurTimer = window.setTimeout(() => {
+        if (!isTextInputElement(document.activeElement)) {
+          setIsMobileKeyboardOpen(false);
+        }
+      }, 120);
+    };
+
+    const onViewportResize = () => {
+      const currentWidth = window.innerWidth;
+      const currentHeight = getViewportHeight();
+
+      if (Math.abs(currentWidth - lastWidth) > 40) {
+        lastWidth = currentWidth;
+        prevHeight = currentHeight;
+        setIsMobileKeyboardOpen(isTextInputElement(document.activeElement));
+        return;
+      }
+
+      // Only use viewport growth to detect keyboard dismissed via system back/down button
+      if (currentHeight - prevHeight > 160) {
+        setIsMobileKeyboardOpen(false);
+      }
+
+      prevHeight = currentHeight;
+    };
+
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+
+    return () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('resize', onViewportResize);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+    };
+  }, []);
+
+  // Helper to update settings
+  const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
+    if (!data) return;
+    const next: AppSettings = { ...data.settings, ...partial };
+    await saveSettings(next);
+    await reloadData();
+  };
+
+  // Setup Wizard Completion
+  const handleCompleteSetup = async (payload: {
+    propertyName: string;
+    propertyAddress: string;
+    unitNames: string[];
+    pinHash: string | null;
+    biometricEnabled: boolean;
+    biometricCredentialId: string | null;
+  }) => {
+    const now = new Date().toISOString();
+    const property: Property = {
+      id: `prop_${Date.now()}`,
+      name: payload.propertyName,
+      address: payload.propertyAddress,
+      createdAt: now,
+    };
+    const units: Unit[] = payload.unitNames.map((name, idx) => ({
+      id: `unit_${Date.now()}_${idx}`,
+      propertyId: property.id,
+      name,
+      sortOrder: idx,
+      isHidden: false,
+    }));
+
+    await putInStore('properties', property);
+    await putManyInStore('units', units);
+
+    const currentSettings = data?.settings || DEFAULT_SETTINGS;
+    await saveSettings({
+      ...currentSettings,
+      setupCompleted: true,
+      activePropertyId: property.id,
+      pinHash: payload.pinHash,
+      biometricEnabled: payload.biometricEnabled,
+      biometricCredentialId: payload.biometricCredentialId,
+      firstDataCreatedAt: now,
+    });
+    await createSnapshot(
+      'daily',
+      currentSettings.language === 'bn'
+        ? 'দৈনিক স্বয়ংক্রিয় ব্যাকআপ'
+        : 'Daily automatic copy'
+    );
+    await reloadData();
+  };
+
+  // Load Sample Building
+  const handleLoadSample = async () => {
+    if (data && data.properties.length > 0) {
+      await createSnapshot(
+        'pre_action',
+        data.settings.language === 'bn'
+          ? 'নমুনা বাড়ি চালুর আগের কপি'
+          : 'Before loading sample building'
+      );
+    }
+
+    const sample = buildSampleBuildingData();
+    await Promise.all([
+      clearStore('properties'),
+      clearStore('units'),
+      clearStore('tenants'),
+      clearStore('leases'),
+      clearStore('termsHistory'),
+      clearStore('monthlyCharges'),
+      clearStore('payments'),
+      clearStore('photos'),
+    ]);
+    await Promise.all([
+      putInStore('properties', sample.property),
+      putManyInStore('units', sample.units),
+      putManyInStore('tenants', sample.tenants),
+      putManyInStore('leases', sample.leases),
+      putManyInStore('termsHistory', sample.termsHistory),
+      putManyInStore('payments', sample.payments),
+    ]);
+
+    const currentSettings = data?.settings || DEFAULT_SETTINGS;
+    await saveSettings({
+      ...currentSettings,
+      setupCompleted: true,
+      activePropertyId: sample.property.id,
+      firstDataCreatedAt:
+        currentSettings.firstDataCreatedAt || new Date().toISOString(),
+    });
+    setSubScreen({ type: 'none' });
+    setActiveTab('units');
+    setSelectedMonth(getCurrentMonthKey());
+    await reloadData();
+  };
+
+  // Export JSON Backup File (includes photos)
+  const handleExportBackup = async () => {
+    const payload = await buildBackupPayload(true);
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `amar-bari-backup-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    await handleUpdateSettings({ lastExportAt: new Date().toISOString() });
+  };
+
+  const handleImportBackup = async (payload: FullBackupPayload) => {
+    await createSnapshot(
+      'pre_action',
+      data?.settings.language === 'bn'
+        ? 'ব্যাকআপ ফাইল পুনরুদ্ধারের আগের কপি'
+        : 'Before restoring backup file'
+    );
+    await restoreFromBackupPayload(payload, true);
+    setSubScreen({ type: 'none' });
+    await reloadData();
+  };
+
+  const handleImportBackupFromSetup = async (
+    payload: FullBackupPayload,
+    security: {
+      pinHash: string | null;
+      biometricEnabled: boolean;
+      biometricCredentialId: string | null;
+    }
+  ) => {
+    await restoreFromBackupPayload(payload, false);
+    if (security.pinHash) {
+      const latest = await loadSettings();
+      await saveSettings({
+        ...latest,
+        pinHash: security.pinHash,
+        biometricEnabled: security.biometricEnabled,
+        biometricCredentialId: security.biometricCredentialId,
+      });
+    }
+    setSubScreen({ type: 'none' });
+    setActiveTab('units');
+    setSelectedMonth(getCurrentMonthKey());
+    await reloadData();
+  };
+
+  const handleRestoreSnapshot = async (snapshot: DataSnapshot) => {
+    await createSnapshot(
+      'pre_action',
+      data?.settings.language === 'bn'
+        ? 'আগের কপি ফেরানোর আগের অবস্থা'
+        : 'Before restoring previous day copy'
+    );
+    await restoreFromBackupPayload(snapshot.payload, true);
+    setSubScreen({ type: 'none' });
+    await reloadData();
+  };
+
+  const handleResetApp = async () => {
+    await resetAllAppData();
+    setSubScreen({ type: 'none' });
+    setActiveTab('units');
+    await reloadData();
+  };
+
+  // Active Property & Derived Data
+  const activeProperty = useMemo(() => {
+    if (!data || data.properties.length === 0) return null;
+    return (
+      data.properties.find((p) => p.id === data.settings.activePropertyId) ||
+      data.properties[0]
+    );
+  }, [data]);
+
+  const propertyUnits = useMemo(() => {
+    if (!data || !activeProperty) return [];
+    return data.units
+      .filter((u) => u.propertyId === activeProperty.id)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  }, [data, activeProperty]);
+
+  const unitsWithHistory = useMemo(() => {
+    const set = new Set<string>();
+    if (!data) return set;
+    for (const p of data.payments) set.add(p.unitId);
+    for (const l of data.leases) set.add(l.unitId);
+    return set;
+  }, [data]);
+
+  const photosById = useMemo(() => {
+    const map = new Map<string, PhotoAsset>();
+    if (!data) return map;
+    for (const ph of data.photos) map.set(ph.id, ph);
+    return map;
+  }, [data]);
+
+  const tenantsById = useMemo(() => {
+    const map = new Map<string, Tenant>();
+    if (!data) return map;
+    for (const tn of data.tenants) map.set(tn.id, tn);
+    return map;
+  }, [data]);
+
+  const pastLeaseCountByUnitId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!data) return map;
+    for (const l of data.leases) {
+      if (l.status === 'closed') {
+        map.set(l.unitId, (map.get(l.unitId) || 0) + 1);
+      }
+    }
+    return map;
+  }, [data]);
+
+  // Ledgers for selectedMonth (Units Grid, Unit Detail, Monthly View)
+  const currentMonthKey = getCurrentMonthKey();
+
+  const selectedMonthLedgersByUnit = useMemo(() => {
+    const map = new Map<string, MonthlyUnitLedger>();
+    if (!data || !activeProperty) return map;
+    for (const unit of propertyUnits) {
+      const activeLease = data.leases.find(
+        (l) => l.unitId === unit.id && l.status === 'active'
+      );
+      if (!activeLease) continue;
+      const tenant = data.tenants.find((tn) => tn.id === activeLease.tenantId);
+      if (!tenant) continue;
+      map.set(
+        unit.id,
+        calculateMonthlyUnitLedger({
+          unit,
+          lease: activeLease,
+          tenant,
+          targetMonth: selectedMonth,
+          termsHistory: data.termsHistory,
+          monthlyCharges: data.monthlyCharges,
+          payments: data.payments,
+        })
+      );
+    }
+    return map;
+  }, [data, activeProperty, propertyUnits, selectedMonth]);
+
+  const selectedMonthLedgers = useMemo(() => {
+    if (!data || !activeProperty) return [];
+    const list: MonthlyUnitLedger[] = [];
+    for (const unit of propertyUnits) {
+      if (unit.isHidden) continue;
+      const activeLease = data.leases.find(
+        (l) => l.unitId === unit.id && l.status === 'active'
+      );
+      if (!activeLease) continue;
+      const tenant = data.tenants.find((tn) => tn.id === activeLease.tenantId);
+      if (!tenant) continue;
+      const trackingStart =
+        activeLease.trackingStartMonth || activeLease.startDate.slice(0, 7);
+      if (selectedMonth < trackingStart) continue;
+      list.push(
+        calculateMonthlyUnitLedger({
+          unit,
+          lease: activeLease,
+          tenant,
+          targetMonth: selectedMonth,
+          termsHistory: data.termsHistory,
+          monthlyCharges: data.monthlyCharges,
+          payments: data.payments,
+        })
+      );
+    }
+    return list;
+  }, [data, activeProperty, propertyUnits, selectedMonth]);
+
+  const dashboardSummary = useMemo(() => {
+    if (!data || !activeProperty) return null;
+    return buildPropertyDashboard({
+      propertyId: activeProperty.id,
+      month: selectedMonth,
+      units: data.units,
+      leases: data.leases,
+      tenants: data.tenants,
+      termsHistory: data.termsHistory,
+      monthlyCharges: data.monthlyCharges,
+      payments: data.payments,
+    });
+  }, [data, activeProperty, selectedMonth]);
+
+  // Weekly Backup Reminder Check (> 7 days since lastExportAt & lastDriveBackupAt)
+  const showWeeklyBackupReminder = useMemo(() => {
+    if (!data || !data.settings.setupCompleted) return false;
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const latestBackup = data.settings.lastExportAt || data.settings.lastDriveBackupAt;
+    if (latestBackup) {
+      return Date.now() - new Date(latestBackup).getTime() > sevenDaysMs;
+    }
+    if (data.settings.firstDataCreatedAt) {
+      return (
+        Date.now() - new Date(data.settings.firstDataCreatedAt).getTime() >
+        sevenDaysMs
+      );
+    }
+    return false;
+  }, [data]);
+
+  // Unit & Tenant Handlers
+  const handleAddUnit = async (name: string) => {
+    if (!activeProperty) return;
+    const maxSort = propertyUnits.reduce(
+      (max, u) => Math.max(max, u.sortOrder),
+      -1
+    );
+    const unit: Unit = {
+      id: `unit_${Date.now()}`,
+      propertyId: activeProperty.id,
+      name,
+      sortOrder: maxSort + 1,
+      isHidden: false,
+    };
+    await putInStore('units', unit);
+    await reloadData();
+  };
+
+  const handleRenameUnit = async (unitId: string, newName: string) => {
+    const existing = data?.units.find((u) => u.id === unitId);
+    if (!existing) return;
+    await putInStore('units', { ...existing, name: newName });
+    await reloadData();
+  };
+
+  const handleDeleteUnit = async (unitId: string) => {
+    const existing = data?.units.find((u) => u.id === unitId);
+    if (!existing || !data) return;
+    await createSnapshot(
+      'pre_action',
+      `${data.settings.language === 'bn' ? 'ইউনিট মোছার আগে' : 'Before removing unit'} ${existing.name}`
+    );
+    await deleteFromStore('units', unitId);
+    await reloadData();
+    setUndoToast({
+      message: `${existing.name} — ${t(data.settings.language, 'deletedNotice')}`,
+      restore: async () => {
+        await putInStore('units', existing);
+        await reloadData();
+      },
+    });
+  };
+
+  const handleToggleHideUnit = async (unitId: string, hidden: boolean) => {
+    const existing = data?.units.find((u) => u.id === unitId);
+    if (!existing || !data) return;
+    await putInStore('units', { ...existing, isHidden: hidden });
+    await reloadData();
+    if (hidden) {
+      setUndoToast({
+        message: `${existing.name} — ${t(data.settings.language, 'hideUnitBtn')}`,
+        restore: async () => {
+          await putInStore('units', { ...existing, isHidden: false });
+          await reloadData();
+        },
+      });
+    }
+  };
+
+  const handleSaveNewTenant = async (
+    unitId: string,
+    payload: {
+      tenant: Omit<Tenant, 'id'>;
+      startDate: string;
+      endDate?: string;
+      trackingStartMonth: string;
+      openingBalance: number;
+      depositAmount: number;
+      depositDate?: string;
+      terms: TermsBreakdown;
+    }
+  ) => {
+    const tenantId = `tenant_${Date.now()}`;
+    const leaseId = `lease_${Date.now()}`;
+    const tenant: Tenant = { id: tenantId, ...payload.tenant };
+    const lease: Lease = {
+      id: leaseId,
+      unitId,
+      tenantId,
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      trackingStartMonth: payload.trackingStartMonth,
+      openingBalance: payload.openingBalance,
+      depositAmount: payload.depositAmount,
+      depositDate: payload.depositDate,
+      depositStatus: 'held',
+      status: 'active',
+    };
+    const terms: LeaseTermsHistory = {
+      id: `terms_${Date.now()}`,
+      leaseId,
+      effectiveFromMonth: payload.trackingStartMonth,
+      ...payload.terms,
+    };
+
+    await Promise.all([
+      putInStore('tenants', tenant),
+      putInStore('leases', lease),
+      putInStore('termsHistory', terms),
+    ]);
+    setSubScreen({ type: 'none' });
+    await reloadData();
+  };
+
+  const handleSaveEditTenant = async (tenant: Tenant, unitId: string) => {
+    await putInStore('tenants', tenant);
+    setSubScreen({ type: 'unit_detail', unitId });
+    await reloadData();
+  };
+
+  const handleSaveNewTerms = async (
+    leaseId: string,
+    effectiveFromMonth: string,
+    terms: TermsBreakdown
+  ) => {
+    if (!data) return;
+    const existingSameMonth = data.termsHistory.find(
+      (h) =>
+        h.leaseId === leaseId && h.effectiveFromMonth === effectiveFromMonth
+    );
+    const entry: LeaseTermsHistory = {
+      id: existingSameMonth?.id || `terms_${Date.now()}`,
+      leaseId,
+      effectiveFromMonth,
+      ...terms,
+    };
+    await putInStore('termsHistory', entry);
+    await reloadData();
+  };
+
+  const handleSavePhoto = async (asset: PhotoAsset) => {
+    await putInStore('photos', asset);
+    await reloadData();
+  };
+
+  const handleCloseLease = async (
+    lease: Lease,
+    unitName: string,
+    payload: CloseLeasePayload
+  ) => {
+    if (!data) return;
+    await createSnapshot(
+      'pre_action',
+      `${data.settings.language === 'bn' ? 'ভাড়া শেষ করার আগে' : 'Before closing lease'} (${unitName})`
+    );
+    const updatedLease: Lease = {
+      ...lease,
+      status: 'closed',
+      endDate: payload.moveOutDate,
+      closedAt: new Date().toISOString(),
+      depositStatus: payload.depositStatus,
+      depositReturnedAmount: payload.depositReturnedAmount,
+      depositReturnDate: payload.depositReturnDate,
+      depositNote: payload.depositNote,
+    };
+    await putInStore('leases', updatedLease);
+    setSubScreen({ type: 'none' });
+    await reloadData();
+  };
+
+  // Payment Handlers
+  const handleAddPayment = async (payload: {
+    leaseId: string;
+    unitId: string;
+    propertyId: string;
+    month: string;
+    amount: number;
+    date: string;
+    note?: string;
+    receiptPhotoIds?: string[];
+  }) => {
+    const now = new Date().toISOString();
+    const payment: Payment = {
+      id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      ...payload,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await putInStore('payments', payment);
+    await reloadData();
+  };
+
+  const handleUpdatePayment = async (payment: Payment) => {
+    await putInStore('payments', payment);
+    await reloadData();
+  };
+
+  const handleDeletePayment = async (payment: Payment) => {
+    if (!data) return;
+    await createSnapshot(
+      'pre_action',
+      data.settings.language === 'bn'
+        ? 'জমা মুছে ফেলার আগের কপি'
+        : 'Before deleting payment'
+    );
+    await deleteFromStore('payments', payment.id);
+    await reloadData();
+    setUndoToast({
+      message: t(data.settings.language, 'deletedNotice'),
+      restore: async () => {
+        await putInStore('payments', payment);
+        await reloadData();
+      },
+    });
+  };
+
+  const handleSaveMonthlyAdjustment = async (
+    leaseId: string,
+    month: string,
+    terms: TermsBreakdown,
+    note?: string
+  ) => {
+    if (!data) return;
+    const existing = data.monthlyCharges.find(
+      (c) => c.leaseId === leaseId && c.month === month
+    );
+    const entry: MonthlyCharge = {
+      id: existing?.id || `mcharge_${leaseId}_${month}`,
+      leaseId,
+      month,
+      ...terms,
+      adjustmentNote: note,
+    };
+    await putInStore('monthlyCharges', entry);
+    await reloadData();
+  };
+
+  const handleResetMonthlyAdjustment = async (
+    leaseId: string,
+    month: string
+  ) => {
+    if (!data) return;
+    const existing = data.monthlyCharges.find(
+      (c) => c.leaseId === leaseId && c.month === month
+    );
+    if (existing) {
+      await deleteFromStore('monthlyCharges', existing.id);
+      await reloadData();
+    }
+  };
+
+  if (!data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] text-xl font-bold">
+        Amar Bari...
+      </div>
+    );
+  }
+
+  const lang: Language = data.settings.language;
+  const bn = data.settings.banglaNumerals;
+
+  if (isLocked && data.settings.pinHash) {
+    return (
+      <LockScreen
+        lang={lang}
+        banglaNumerals={bn}
+        pinHash={data.settings.pinHash}
+        biometricEnabled={data.settings.biometricEnabled}
+        biometricCredentialId={data.settings.biometricCredentialId}
+        onUnlock={() => setIsLocked(false)}
+      />
+    );
+  }
+
+  if (!data.settings.setupCompleted || !activeProperty) {
+    return (
+      <SetupWizard
+        initialLang={lang}
+        initialBanglaNumerals={bn}
+        onChangeLanguage={(nextLang, nextBn) =>
+          void handleUpdateSettings({
+            language: nextLang,
+            banglaNumerals: nextBn,
+          })
+        }
+        onCompleteSetup={handleCompleteSetup}
+        onImportBackup={handleImportBackupFromSetup}
+        onLoadSample={handleLoadSample}
+      />
+    );
+  }
+
+  const renderMainContent = () => {
+    if (subScreen.type === 'add_tenant') {
+      const unit = propertyUnits.find((u) => u.id === subScreen.unitId);
+      if (unit) {
+        return (
+          <AddTenantWizard
+            lang={lang}
+            banglaNumerals={bn}
+            unit={unit}
+            photosById={photosById}
+            onSavePhoto={handleSavePhoto}
+            onCancel={() => setSubScreen({ type: 'none' })}
+            onSaveNewTenant={(payload) =>
+              handleSaveNewTenant(unit.id, payload)
+            }
+          />
+        );
+      }
+    }
+
+    if (subScreen.type === 'edit_tenant') {
+      const unit = propertyUnits.find((u) => u.id === subScreen.unitId);
+      if (unit) {
+        return (
+          <AddTenantWizard
+            lang={lang}
+            banglaNumerals={bn}
+            unit={unit}
+            editingTenant={subScreen.tenant}
+            photosById={photosById}
+            onSavePhoto={handleSavePhoto}
+            onCancel={() =>
+              setSubScreen({ type: 'unit_detail', unitId: unit.id })
+            }
+            onSaveNewTenant={async () => {}}
+            onSaveEditTenant={(updated) =>
+              handleSaveEditTenant(updated, unit.id)
+            }
+          />
+        );
+      }
+    }
+
+    if (subScreen.type === 'unit_detail') {
+      const ledger = selectedMonthLedgersByUnit.get(subScreen.unitId);
+      if (ledger) {
+        const leaseTerms = data.termsHistory.filter(
+          (h) => h.leaseId === ledger.lease.id
+        );
+        return (
+          <UnitDetailView
+            lang={lang}
+            banglaNumerals={bn}
+            ledger={ledger}
+            leaseTermsHistory={leaseTerms}
+            photosById={photosById}
+            pastLeasesCount={pastLeaseCountByUnitId.get(ledger.unit.id) || 0}
+            onBack={() => setSubScreen({ type: 'none' })}
+            onEditTenant={() =>
+              setSubScreen({
+                type: 'edit_tenant',
+                unitId: ledger.unit.id,
+                tenant: ledger.tenant,
+              })
+            }
+            onGoToPayment={() => {
+              setSubScreen({ type: 'unit_payment', unitId: ledger.unit.id });
+            }}
+            onOpenPastTenants={() => setActivePastTenantsUnitId(ledger.unit.id)}
+            onCloseLease={(payload) =>
+              handleCloseLease(ledger.lease, ledger.unit.name, payload)
+            }
+            onSaveNewTerms={handleSaveNewTerms}
+          />
+        );
+      }
+    }
+
+    if (subScreen.type === 'unit_payment') {
+      const ledger =
+        selectedMonthLedgers.find((l) => l.unit.id === subScreen.unitId) ||
+        selectedMonthLedgersByUnit.get(subScreen.unitId);
+      if (ledger) {
+        return (
+          <UnitPaymentView
+            lang={lang}
+            banglaNumerals={bn}
+            ledger={ledger}
+            photosById={photosById}
+            onSavePhoto={handleSavePhoto}
+            onOpenReceipt={(payment) => setActiveReceipt({ ledger, payment })}
+            onBack={() => setSubScreen({ type: 'none' })}
+            onAddPayment={handleAddPayment}
+            onUpdatePayment={handleUpdatePayment}
+            onDeletePayment={handleDeletePayment}
+            onSaveMonthlyAdjustment={handleSaveMonthlyAdjustment}
+            onResetMonthlyAdjustment={handleResetMonthlyAdjustment}
+            onOpenUnitDetails={() =>
+              setSubScreen({ type: 'unit_detail', unitId: ledger.unit.id })
+            }
+          />
+        );
+      }
+    }
+
+    if (activeTab === 'units') {
+      return (
+        <UnitsGrid
+          lang={lang}
+          banglaNumerals={bn}
+          month={selectedMonth}
+          currentMonthKey={currentMonthKey}
+          onChangeMonth={(delta) =>
+            setSelectedMonth((prev) => shiftMonth(prev, delta))
+          }
+          onJumpToCurrentMonth={() => setSelectedMonth(currentMonthKey)}
+          units={propertyUnits}
+          ledgersByUnitId={selectedMonthLedgersByUnit}
+          unitsWithHistory={unitsWithHistory}
+          pastLeaseCountByUnitId={pastLeaseCountByUnitId}
+          gridColumns={data.settings.gridColumns}
+          onChangeGridColumns={(cols: GridColumns) =>
+            void handleUpdateSettings({ gridColumns: cols })
+          }
+          onSelectOccupiedUnit={(unitId) =>
+            setSubScreen({ type: 'unit_detail', unitId })
+          }
+          onAddTenantToUnit={(unitId) =>
+            setSubScreen({ type: 'add_tenant', unitId })
+          }
+          onOpenPastTenants={(unitId) => setActivePastTenantsUnitId(unitId)}
+          onAddUnit={handleAddUnit}
+          onRenameUnit={handleRenameUnit}
+          onDeleteUnit={handleDeleteUnit}
+          onToggleHideUnit={handleToggleHideUnit}
+        />
+      );
+    }
+
+    if (activeTab === 'monthly') {
+      return (
+        <MonthlyView
+          lang={lang}
+          banglaNumerals={bn}
+          month={selectedMonth}
+          onSelectMonth={(monthKey) => setSelectedMonth(monthKey)}
+          ledgers={selectedMonthLedgers}
+          onSelectUnitForPayment={(unitId) =>
+            setSubScreen({ type: 'unit_payment', unitId })
+          }
+        />
+      );
+    }
+
+    if (activeTab === 'dashboard' && dashboardSummary) {
+      return (
+        <DashboardView
+          lang={lang}
+          banglaNumerals={bn}
+          property={activeProperty}
+          summary={dashboardSummary}
+          monthLedgers={selectedMonthLedgers}
+          allUnits={data.units}
+          allLeases={data.leases}
+          allTenants={data.tenants}
+          termsHistory={data.termsHistory}
+          monthlyCharges={data.monthlyCharges}
+          allPayments={data.payments}
+          onChangeMonth={(delta) =>
+            setSelectedMonth((prev) => shiftMonth(prev, delta))
+          }
+          onTapUnpaidUnit={(unitId) =>
+            setSubScreen({ type: 'unit_payment', unitId })
+          }
+          onOpenReceipt={(ledger, payment) =>
+            setActiveReceipt({ ledger, payment })
+          }
+          onOpenReportModal={(mode) => setActiveReportModal(mode)}
+        />
+      );
+    }
+
+    return (
+      <SettingsView
+        settings={data.settings}
+        snapshots={data.snapshots}
+        onUpdateSettings={handleUpdateSettings}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onLoadSample={handleLoadSample}
+        onResetApp={handleResetApp}
+      />
+    );
+  };
+
+  const pastTenantsUnit = activePastTenantsUnitId
+    ? propertyUnits.find((u) => u.id === activePastTenantsUnitId) || null
+    : null;
+
+  const reportYearlyData =
+    activeReportModal === 'yearly'
+      ? buildYearlySummaryData({
+          propertyId: activeProperty.id,
+          year: selectedMonth.slice(0, 4),
+          units: data.units,
+          leases: data.leases,
+          tenants: data.tenants,
+          termsHistory: data.termsHistory,
+          monthlyCharges: data.monthlyCharges,
+          payments: data.payments,
+        })
+      : undefined;
+
+  return (
+    <>
+      <div
+        className={`app-main-shell min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] md:pb-12 ${
+          isMobileKeyboardOpen ? 'pb-6' : 'pb-28'
+        }`}
+      >
+      {/* Top Header */}
+      <header className="border-b border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+              <Home className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold truncate">
+                {activeProperty.name}
+              </h1>
+            </div>
+          </div>
+
+          {/* Desktop Navigation */}
+          <nav className="hidden md:flex items-center gap-2">
+            {(
+              [
+                ['units', t(lang, 'navUnits'), LayoutGrid],
+                ['monthly', t(lang, 'navMonthly'), CalendarDays],
+                ['dashboard', t(lang, 'navDashboard'), PieChart],
+                ['settings', t(lang, 'navSettings'), SettingsIcon],
+              ] as const
+            ).map(([tabKey, label, Icon]) => {
+              const active = activeTab === tabKey && subScreen.type === 'none';
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tabKey);
+                    setSubScreen({ type: 'none' });
+                  }}
+                  className={`min-h-[56px] px-4 rounded-xl font-bold text-lg flex items-center gap-2 whitespace-nowrap ${
+                    active
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-subtle)] hc-border'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="hidden sm:block shrink-0">
+            <PWAInstallButton lang={lang} />
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-5">
+        {!isOnline && (
+          <div className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] px-4 py-3 font-bold text-base flex items-center gap-2">
+            <WifiOff className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'offlineNote')}</span>
+          </div>
+        )}
+
+        {/* Weekly Backup Reminder Banner */}
+        {showWeeklyBackupReminder && (
+          <div className="rounded-2xl border-2 border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-4 sm:p-5 space-y-3">
+            <h2 className="text-xl font-bold">
+              {t(lang, 'weeklyBackupReminderTitle')}
+            </h2>
+            <p className="text-base font-semibold">
+              {t(lang, 'weeklyBackupReminderBody')}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="w-full sm:w-auto min-h-[58px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2"
+            >
+              <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'saveBackupFileBtn')}</span>
+            </button>
+          </div>
+        )}
+
+        {renderMainContent()}
+      </main>
+
+      {/* Undo Toast */}
+      {undoToast && (
+        <div className="fixed bottom-24 md:bottom-6 left-4 right-4 z-40 max-w-lg mx-auto rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--toast-bg)] text-[var(--toast-text)] p-4 shadow-xl flex flex-wrap items-center justify-between gap-3">
+          <span className="text-lg font-semibold">{undoToast.message}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const fn = undoToast.restore;
+                setUndoToast(null);
+                void fn();
+              }}
+              className="min-h-[48px] px-4 rounded-xl bg-[var(--toast-btn-bg)] text-[var(--toast-btn-text)] font-bold text-base flex items-center gap-1.5"
+            >
+              <Undo2 className="w-4 h-4" aria-hidden="true" />
+              <span>{t(lang, 'undo')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoToast(null)}
+              className="min-h-[48px] px-3 rounded-xl border border-current/30 font-bold text-base"
+            >
+              {t(lang, 'close')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Navigation (hidden while on-screen keyboard is open) */}
+      {!isMobileKeyboardOpen && (
+        <nav
+          aria-label="Primary navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] px-2 py-1.5"
+        >
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                ['units', t(lang, 'navUnits'), LayoutGrid],
+                ['monthly', t(lang, 'navMonthly'), CalendarDays],
+                ['dashboard', t(lang, 'navDashboard'), PieChart],
+                ['settings', t(lang, 'navSettings'), SettingsIcon],
+              ] as const
+            ).map(([tabKey, label, Icon]) => {
+              const active = activeTab === tabKey && subScreen.type === 'none';
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tabKey);
+                    setSubScreen({ type: 'none' });
+                  }}
+                  className={`min-h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 px-0.5 font-bold text-[12px] sm:text-sm leading-tight ${
+                    active
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="max-w-full text-center">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+    </div>
+
+    {pastTenantsUnit && (
+      <PastTenantsModal
+        lang={lang}
+        banglaNumerals={bn}
+        unit={pastTenantsUnit}
+        closedLeases={data.leases.filter(
+          (l) => l.unitId === pastTenantsUnit.id && l.status === 'closed'
+        )}
+        tenantsById={tenantsById}
+        payments={data.payments}
+        photosById={photosById}
+        onClose={() => setActivePastTenantsUnitId(null)}
+      />
+    )}
+
+    {activeReceipt && (
+      <ReceiptPreviewModal
+        lang={lang}
+        banglaNumerals={bn}
+        property={activeProperty}
+        ledger={activeReceipt.ledger}
+        payment={activeReceipt.payment}
+        onClose={() => setActiveReceipt(null)}
+      />
+    )}
+
+    {activeReportModal && (
+      <ReportPrintModal
+        lang={lang}
+        banglaNumerals={bn}
+        mode={activeReportModal}
+        property={activeProperty}
+        month={selectedMonth}
+        year={selectedMonth.slice(0, 4)}
+        monthlyLedgers={selectedMonthLedgers}
+        yearlyData={reportYearlyData}
+        onClose={() => setActiveReportModal(null)}
+      />
+    )}
+    </>
+  );
+}
