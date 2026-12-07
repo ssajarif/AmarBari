@@ -7,11 +7,47 @@
       content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
     />
     <title>Amar Bari</title>
-    <meta name="description" content="Amar Bari is a free, offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh, with optional Google Drive backup." />
-    <meta property="og:title" content="Amar Bari" />
-    <meta property="og:description" content="Offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh." />
+    <link rel="canonical" href="https://ssajarif.github.io/AmarBari/" />
+    <meta
+      name="description"
+      content="Free offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh. Track flats, bills, receipts, and backups."
+    />
+    <meta
+      name="keywords"
+      content="Amar Bari, আমার বাড়ি, apartment rent tracker, tenant ledger, Bangladesh landlord app, house rent receipt, utility bill manager, offline PWA"
+    />
+    <meta name="author" content="ssajarif" />
+    <meta name="robots" content="index, follow" />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta property="og:url" content="https://ssajarif.github.io/AmarBari/" />
+    <meta property="og:site_name" content="Amar Bari" />
+    <meta
+      property="og:title"
+      content="Amar Bari – Apartment Rent, Utility &amp; Tenant Ledger"
+    />
+    <meta
+      property="og:description"
+      content="Free offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh. Track flats, bills, receipts, and backups."
+    />
+    <meta
+      property="og:image"
+      content="https://ssajarif.github.io/AmarBari/pwa-512x512.png"
+    />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="bn_BD" />
+    <meta name="twitter:card" content="summary" />
+    <meta
+      name="twitter:title"
+      content="Amar Bari – Apartment Rent, Utility &amp; Tenant Ledger"
+    />
+    <meta
+      name="twitter:description"
+      content="Free offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh."
+    />
+    <meta
+      name="twitter:image"
+      content="https://ssajarif.github.io/AmarBari/pwa-512x512.png"
+    />
     <meta name="google-site-verification" content="CCmC76ujGo_JjqYaP-BM0cPGYk9yjhkesvcY4tw5CSc" />
     <meta name="theme-color" content="#065F46" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -26,6 +62,57 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap"
       rel="stylesheet"
     />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "name": "Amar Bari",
+            "alternateName": "আমার বাড়ি",
+            "url": "https://ssajarif.github.io/AmarBari/",
+            "applicationCategory": "FinanceApplication",
+            "operatingSystem": "All",
+            "browserRequirements": "Requires JavaScript and IndexedDB",
+            "inLanguage": ["en", "bn"],
+            "description": "Free offline-first apartment rent, utility, and tenant ledger for landlords in Bangladesh. Track multiple buildings, monthly bills, receipts, and optional private Google Drive backups.",
+            "featureList": [
+              "Multi-building and apartment unit management",
+              "Monthly rent, water, electricity, gas, and service bill tracking",
+              "Bilingual English and Bangla interface with Bangla numerals",
+              "Downloadable PNG and PDF money receipts",
+              "Offline-first IndexedDB storage with optional Google Drive appDataFolder backup"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "BDT"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Amar Bari?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Amar Bari (আমার বাড়ি) is a free, offline-first Progressive Web App for landlords in Bangladesh to track building units, tenant records, monthly rent and utility bills, deposits, and payment receipts."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Amar Bari work offline without an account?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. No account or sign-in is required to use Amar Bari. All ledger records are saved locally on your device in IndexedDB, with an optional private Google Drive backup."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root">
