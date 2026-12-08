@@ -34,6 +34,7 @@ import {
   savePublicSettings,
   saveSettings,
   type AllAppData,
+  type RestoreBackupOptions,
 } from './db/indexedDb';
 import { buildSampleBuildingData } from './db/sampleData';
 import {
@@ -605,9 +606,10 @@ export default function App() {
   // Encrypted JSON Backup Export (default)
   const handleExportEncryptedJson = async (
     backupSecret: string,
-    usedAppSecret?: boolean
+    usedAppSecret?: boolean,
+    includePhotos = true
   ) => {
-    const payload = await buildBackupPayload(true);
+    const payload = await buildBackupPayload({ includePhotos });
     const activePinHash = data?.settings.pinHash || publicSettings?.pinHash;
     const activeSecretKind =
       data?.settings.encryptionMeta?.secretKind ||
@@ -622,8 +624,9 @@ export default function App() {
           })
         : await encryptBackupPayload(payload, backupSecret);
     const dateStr = new Date().toISOString().slice(0, 10);
+    const photoSuffix = includePhotos ? '' : '-no-photos';
     triggerJsonDownload(
-      `amar-bari-encrypted-backup-${dateStr}.json`,
+      `amar-bari-encrypted-backup-${dateStr}${photoSuffix}.json`,
       JSON.stringify(envelope, null, 2)
     );
     setShowJsonExportModal(false);
@@ -631,45 +634,55 @@ export default function App() {
   };
 
   // Explicit opt-in Unencrypted JSON Backup Export (after prominent warning dialog)
-  const handleExportUnencryptedJson = async () => {
-    const payload = await buildBackupPayload(true);
+  const handleExportUnencryptedJson = async (includePhotos = true) => {
+    const payload = await buildBackupPayload({ includePhotos });
     const dateStr = new Date().toISOString().slice(0, 10);
+    const photoSuffix = includePhotos ? '' : '-no-photos';
     triggerJsonDownload(
-      `amar-bari-backup-UNENCRYPTED-${dateStr}.json`,
+      `amar-bari-backup-UNENCRYPTED-${dateStr}${photoSuffix}.json`,
       JSON.stringify(payload, null, 2)
     );
     setShowJsonExportModal(false);
     await handleUpdateSettings({ lastExportAt: new Date().toISOString() });
   };
 
-  const handleImportBackup = async (payload: FullBackupPayload) => {
+  const handleImportBackup = async (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => {
     await createSnapshot(
       'pre_action',
       data?.settings.language === 'bn'
         ? 'ব্যাকআপ ফাইল পুনরুদ্ধারের আগের কপি'
         : 'Before restoring backup file'
     );
-    await restoreFromBackupPayload(payload, true);
+    await restoreFromBackupPayload(payload, true, options);
     setSubScreen({ type: 'none' });
     await reloadData();
   };
 
-  const handleImportBackupFromSetup = async (payload: FullBackupPayload) => {
-    await restoreFromBackupPayload(payload, true);
+  const handleImportBackupFromSetup = async (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => {
+    await restoreFromBackupPayload(payload, true, options);
     setSubScreen({ type: 'none' });
     setActiveTab('units');
     setSelectedMonth(getCurrentMonthKey());
     await reloadData();
   };
 
-  const handleRestoreSnapshot = async (snapshot: DataSnapshot) => {
+  const handleRestoreSnapshot = async (
+    snapshot: DataSnapshot,
+    options?: RestoreBackupOptions
+  ) => {
     await createSnapshot(
       'pre_action',
       data?.settings.language === 'bn'
         ? 'আগের কপি ফেরানোর আগের অবস্থা'
         : 'Before restoring previous day copy'
     );
-    await restoreFromBackupPayload(snapshot.payload, true);
+    await restoreFromBackupPayload(snapshot.payload, true, options);
     setSubScreen({ type: 'none' });
     await reloadData();
   };
@@ -719,6 +732,18 @@ export default function App() {
     if (!data) return map;
     for (const ph of data.photos) map.set(ph.id, ph);
     return map;
+  }, [data]);
+
+  const photoStats = useMemo(() => {
+    if (!data) return { count: 0, bytes: 0 };
+    let bytes = 0;
+    for (const ph of data.photos) {
+      bytes +=
+        typeof ph.sizeBytes === 'number' && Number.isFinite(ph.sizeBytes)
+          ? ph.sizeBytes
+          : ph.dataUrl?.length || 0;
+    }
+    return { count: data.photos.length, bytes };
   }, [data]);
 
   const tenantsById = useMemo(() => {
@@ -1520,6 +1545,8 @@ export default function App() {
         properties={data.properties}
         allUnits={data.units}
         snapshots={data.snapshots}
+        photoCount={photoStats.count}
+        photosSizeBytes={photoStats.bytes}
         onUpdateSettings={handleUpdateSettings}
         onUpdateLockSecret={handleUpdateLockSecret}
         onEnableWebAuthnUnlock={handleEnableWebAuthnUnlock}
@@ -1781,8 +1808,12 @@ export default function App() {
         mode="export"
         target="json"
         lang={lang}
+        banglaNumerals={bn}
         storedPinHash={data.settings.pinHash}
         secretKind={data.settings.encryptionMeta?.secretKind}
+        photoCount={photoStats.count}
+        photosSizeBytes={photoStats.bytes}
+        defaultIncludePhotos={true}
         onCancel={() => setShowJsonExportModal(false)}
         onConfirmEncrypt={handleExportEncryptedJson}
         onConfirmUnencryptedJson={handleExportUnencryptedJson}

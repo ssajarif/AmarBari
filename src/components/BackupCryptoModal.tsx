@@ -5,6 +5,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   KeyRound,
   Lock,
   RefreshCw,
@@ -12,7 +13,12 @@ import {
   Smartphone,
   Unlock,
 } from 'lucide-react';
-import { t } from '../i18n/translations';
+import {
+  formatBytesLabel,
+  formatDateTimeDDMMYYYY,
+  formatNumber,
+  t,
+} from '../i18n/translations';
 import type {
   EncryptedBackupEnvelope,
   FullBackupPayload,
@@ -35,14 +41,19 @@ interface BackupCryptoExportModalProps {
   mode: 'export';
   target: 'json' | 'drive';
   lang: Language;
+  banglaNumerals?: boolean;
   storedPinHash?: string | null;
   secretKind?: LockSecretKind;
+  photoCount?: number;
+  photosSizeBytes?: number;
+  defaultIncludePhotos?: boolean;
   onCancel: () => void;
   onConfirmEncrypt: (
     backupSecret: string,
-    usedAppSecret?: boolean
+    usedAppSecret?: boolean,
+    includePhotos?: boolean
   ) => Promise<void>;
-  onConfirmUnencryptedJson?: () => Promise<void>;
+  onConfirmUnencryptedJson?: (includePhotos?: boolean) => Promise<void>;
 }
 
 interface BackupCryptoDecryptModalProps {
@@ -50,6 +61,8 @@ interface BackupCryptoDecryptModalProps {
   mode: 'decrypt';
   envelope: EncryptedBackupEnvelope | null;
   lang: Language;
+  banglaNumerals?: boolean;
+  fileSizeBytes?: number;
   onCancel: () => void;
   onDecrypted: (payload: FullBackupPayload) => Promise<void>;
 }
@@ -60,13 +73,19 @@ export type BackupCryptoModalProps =
 
 export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
   const { open, mode, lang, onCancel } = props;
+  const bn = props.banglaNumerals ?? lang === 'bn';
   const hasAppSecretOption =
     mode === 'export' && Boolean(props.storedPinHash);
   const appSecretKind: LockSecretKind =
     mode === 'export' ? props.secretKind || 'pin4' : 'pin4';
+  const defaultIncludePhotos =
+    mode === 'export' ? (props.defaultIncludePhotos ?? true) : true;
 
   // Export state
   const [authMode, setAuthMode] = useState<ExportAuthMode>('app_secret');
+  const [includePhotos, setIncludePhotos] = useState<boolean>(
+    defaultIncludePhotos
+  );
   const [appSecretInput, setAppSecretInput] = useState('');
   const [showAppSecret, setShowAppSecret] = useState(false);
   const [pw1, setPw1] = useState('');
@@ -89,6 +108,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
     setErrorMsg('');
     setBusy(false);
     setAuthMode(hasAppSecretOption ? 'app_secret' : 'password');
+    setIncludePhotos(defaultIncludePhotos);
     setAppSecretInput('');
     setShowAppSecret(false);
     setPw1('');
@@ -106,7 +126,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
         setRecoveryKey('');
       }
     }
-  }, [open, mode, hasAppSecretOption]);
+  }, [open, mode, hasAppSecretOption, defaultIncludePhotos]);
 
   if (!open) return null;
 
@@ -143,7 +163,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
           setBusy(false);
           return;
         }
-        await props.onConfirmEncrypt(appSecretInput, true);
+        await props.onConfirmEncrypt(appSecretInput, true, includePhotos);
         setAppSecretInput('');
       } catch (err) {
         setErrorMsg(
@@ -177,7 +197,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
 
     setBusy(true);
     try {
-      await props.onConfirmEncrypt(chosenSecret, false);
+      await props.onConfirmEncrypt(chosenSecret, false, includePhotos);
       setPw1('');
       setPw2('');
     } catch (err) {
@@ -226,6 +246,17 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
     }
   };
 
+  const exportPhotoCount = mode === 'export' ? (props.photoCount ?? 0) : 0;
+  const exportPhotoSize =
+    mode === 'export'
+      ? formatBytesLabel(props.photosSizeBytes ?? 0, bn) ||
+        formatNumber(0, bn) + ' B'
+      : '';
+
+  const decryptEnvelope = mode === 'decrypt' ? props.envelope : null;
+  const decryptSizeLabel =
+    mode === 'decrypt' ? formatBytesLabel(props.fileSizeBytes, bn) : '';
+
   return (
     <>
       <div
@@ -250,6 +281,38 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                     {t(lang, 'backupPasswordHint')}
                   </p>
                 </div>
+              </div>
+
+              {/* Photo Inclusion Option */}
+              <div className="space-y-2">
+                <label className="min-h-[56px] flex items-start gap-3 p-3.5 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={includePhotos}
+                    onChange={(e) => setIncludePhotos(e.target.checked)}
+                    className="w-6 h-6 mt-0.5 accent-[var(--accent-primary)] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <span className="text-base font-bold flex items-center gap-1.5">
+                      <ImageIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{t(lang, 'includePhotosBackupToggle')}</span>
+                    </span>
+                    {typeof props.photoCount === 'number' && (
+                      <p className="text-sm text-[var(--text-secondary)] tabular-nums">
+                        {t(lang, 'includePhotosBackupStatus')
+                          .replace('{count}', formatNumber(exportPhotoCount, bn))
+                          .replace('{size}', exportPhotoSize)}
+                      </p>
+                    )}
+                  </div>
+                </label>
+
+                {!includePhotos && (
+                  <p className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3 text-sm font-semibold leading-relaxed">
+                    {t(lang, 'excludePhotosBackupWarning')}
+                  </p>
+                )}
               </div>
 
               {/* Auth Mode Selector */}
@@ -535,6 +598,47 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                 </div>
               </div>
 
+              {decryptEnvelope && (
+                <dl className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 space-y-1.5 text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--text-secondary)] font-semibold">
+                      {t(lang, 'backupDateLabel')}:
+                    </dt>
+                    <dd className="font-bold tabular-nums">
+                      {formatDateTimeDDMMYYYY(decryptEnvelope.exportedAt, bn)}
+                    </dd>
+                  </div>
+                  {decryptSizeLabel && (
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-[var(--text-secondary)] font-semibold">
+                        {t(lang, 'backupSizeLabel')}:
+                      </dt>
+                      <dd className="font-bold tabular-nums">{decryptSizeLabel}</dd>
+                    </div>
+                  )}
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--text-secondary)] font-semibold">
+                      {t(lang, 'backupVersionLabel')}:
+                    </dt>
+                    <dd className="font-bold tabular-nums">
+                      v{formatNumber(decryptEnvelope.payloadVersion ?? 2, bn)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--text-secondary)] font-semibold">
+                      {t(lang, 'backupPhotosLabel')}:
+                    </dt>
+                    <dd className="font-bold">
+                      {decryptEnvelope.includesPhotos === true
+                        ? t(lang, 'backupPhotosIncluded')
+                        : decryptEnvelope.includesPhotos === false
+                          ? t(lang, 'backupPhotosExcluded')
+                          : t(lang, 'backupPhotosLegacyUnknown')}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+
               {errorMsg && (
                 <div
                   role="alert"
@@ -613,7 +717,9 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
           onConfirm={() => {
             setShowUnencryptedConfirm(false);
             setBusy(true);
-            void props.onConfirmUnencryptedJson!().finally(() => setBusy(false));
+            void props
+              .onConfirmUnencryptedJson!(includePhotos)
+              .finally(() => setBusy(false));
           }}
         />
       )}

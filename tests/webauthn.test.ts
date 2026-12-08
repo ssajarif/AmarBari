@@ -24,6 +24,7 @@ import {
   hasActiveEncryptionKey,
   initializeEncryptionWithSecret,
   issueWebAuthnChallenge,
+  parseWebAuthnMetadata,
   registerWebAuthnUnlock,
   unlockEncryptionWithSecret,
   unlockEncryptionWithWebAuthn,
@@ -631,7 +632,43 @@ describe('Amar Bari WebAuthn PRF & Assertion Verification', () => {
     expect(noPrf.reason).toBe('prf_unavailable');
     expect(hasActiveEncryptionKey()).toBe(false);
 
-    // Case H: Insecure context rejected cleanly
+    // Case H: ConstraintError & Insecure context rejected cleanly
+    auth.overrideGetCredential = async () => {
+      throw new DOMException('UV constraint unsatisfied', 'ConstraintError');
+    };
+    const uvUnsupported = await unlockEncryptionWithWebAuthn(activeMeta);
+    expect(uvUnsupported.valid).toBe(false);
+    expect(uvUnsupported.reason).toBe('unsupported');
+
+    // Case I: crossOrigin=true rejected cleanly even with valid challenge
+    auth.overrideGetCredential = async (pk) => {
+      const clientDataJSON = makeClientData(
+        'webauthn.get',
+        pk.challenge,
+        auth.origin,
+        true
+      );
+      const authData = await buildAuthData(auth.hostname, 0x05, 6);
+      const sig = await signCustom(authData, clientDataJSON);
+      return {
+        id: toBase64Url(auth.credId),
+        rawId: toArrayBuffer(auth.credId),
+        type: 'public-key',
+        response: {
+          clientDataJSON,
+          authenticatorData: toArrayBuffer(authData),
+          signature: toArrayBuffer(sig),
+        },
+        getClientExtensionResults: () => ({
+          prf: { results: { first: toArrayBuffer(auth.prfSecret) } },
+        }),
+      } as unknown as PublicKeyCredential;
+    };
+    const crossOriginAttempt = await unlockEncryptionWithWebAuthn(activeMeta);
+    expect(crossOriginAttempt.valid).toBe(false);
+    expect(crossOriginAttempt.reason).toBe('verification_failed');
+
+    // Insecure context rejected cleanly
     auth.secureContext = false;
     expect((await checkWebAuthnCapabilities()).supported).toBe(false);
     const insecure = await unlockEncryptionWithWebAuthn(activeMeta);
@@ -649,12 +686,13 @@ describe('Amar Bari WebAuthn PRF & Assertion Verification', () => {
     expect(hasActiveEncryptionKey()).toBe(true);
   });
 
-  test('4. Rejects malformed ASN.1 DER signatures and tampered wrappedDek', async () => {
+  test('4. Rejects malformed ASN.1 DER signatures, malformed metadata, and tampered wrappedDek', async () => {
     const auth = await createMockAuthenticator();
     auth.prfEvalOnCreate = true;
     installWebAuthnShims(auth);
 
     expect(derEcdsaToP1363(new Uint8Array([0x00, 0x01]))).toBeNull();
+    expect(parseWebAuthnMetadata({ version: 1, rpId: 'ssajarif.github.io' })).toBeNull();
 
     const { pinHash, encryptionMeta } = await initializeEncryptionWithSecret(
       'AmarBari#Safe99',

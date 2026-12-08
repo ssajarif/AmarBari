@@ -52,6 +52,19 @@ export function formatDateTimeDDMMYYYY(
   return banglaNumerals ? toBanglaDigits(text) : text;
 }
 
+export function formatBytesLabel(
+  bytesInput: number | string | undefined | null,
+  banglaNumerals: boolean
+): string {
+  const bytes = Number(bytesInput || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${formatNumber(Math.round(bytes), banglaNumerals)} B`;
+  const kb = Math.round(bytes / 1024);
+  if (kb < 1024) return `${formatNumber(kb, banglaNumerals)} KB`;
+  const mb = (bytes / (1024 * 1024)).toFixed(1);
+  return `${formatNumber(mb, banglaNumerals)} MB`;
+}
+
 const MONTHS_EN = [
   'January',
   'February',
@@ -425,6 +438,21 @@ export const STRINGS = {
     backupSecretInputLabel: 'PIN, Backup Password, or Recovery Key',
     decryptAndRestoreBtn: 'Decrypt & Restore',
     wrongBackupSecret: 'Wrong PIN, backup password, or recovery key, or the backup file was modified.',
+    includePhotosBackupToggle: 'Include tenant & receipt photos in this backup',
+    includePhotosBackupStatus: '{count} photos ({size})',
+    excludePhotosBackupWarning: 'Photos are excluded to keep this backup small. Restoring it later will NOT include tenant or receipt photos.',
+    backupDateLabel: 'Backup date',
+    backupSizeLabel: 'Size',
+    backupVersionLabel: 'Format version',
+    backupPhotosLabel: 'Photos',
+    backupPhotosIncluded: 'Included',
+    backupPhotosIncludedCount: 'Included ({count})',
+    backupPhotosExcluded: 'Not included (ledger only)',
+    backupPhotosLegacyUnknown: 'Unknown (legacy encrypted format)',
+    backupEncryptedBadge: 'AES-256-GCM Encrypted',
+    restoreKeepExistingPhotosNotice: 'This backup does not contain photos. Your {count} existing photos on this device will be kept safely unless you choose to delete them below.',
+    restoreDeleteExistingPhotosCheckbox: 'Also delete existing photos stored on this device',
+    restoreFailedError: 'Could not restore this backup. Your previous local data was kept unchanged.',
 
     // Incomplete / Corrupt Encryption State
     incompleteDbTitle: 'Device Encryption Not Complete',
@@ -433,7 +461,8 @@ export const STRINGS = {
 
     // Phase 3: Google Drive Backup
     driveSectionTitle: 'Encrypted Google Drive Backup (Optional)',
-    drivePrivacyNote: 'Encrypted with AES-256-GCM on your device BEFORE uploading privately to Amar Bari\'s hidden folder on your Google Drive.',
+    drivePrivacyNote: 'Encrypted with AES-256-GCM on your device BEFORE uploading to Google Drive.',
+    driveAppFolderNotE2eeNote: 'Note: Google Drive\'s hidden appDataFolder only hides files in the Drive interface—it does NOT provide end-to-end encryption. Client-side AES-256-GCM encryption above protects your data.',
     lastDriveBackupLabel: 'Last Google Drive backup',
     signInWithGoogle: 'Sign in with Google',
     signingInWithGoogle: 'Signing in...',
@@ -454,6 +483,9 @@ export const STRINGS = {
     driveSessionExpired: 'Please sign in with Google again to continue.',
     driveApiDisabledError: 'Google Drive API is not enabled for this app project yet. Enable "Google Drive API" in Google Cloud Console → APIs & Services → Library.',
     drivePermissionMissingError: 'Google Drive permission was not granted. Please sign in again and tick the Google Drive permission checkbox.',
+    driveNetworkError: 'Network connection interrupted while contacting Google Drive. Local records were not changed.',
+    driveTimeoutError: 'Google Drive request timed out. Check your internet speed and try again.',
+    driveInvalidPayloadError: 'The Drive backup download was incomplete or corrupted. Local records were not changed.',
     driveErrorGeneric: 'Could not reach Google Drive right now. Please try again.',
     driveSetupRestoreTitle: 'Or restore from Google Drive',
     driveSetupRestoreHint: 'If you saved a backup to your Google Drive before, sign in to bring it back.',
@@ -840,13 +872,29 @@ export const STRINGS = {
     backupSecretInputLabel: 'পিন, পাসওয়ার্ড বা রিকভারি কী',
     decryptAndRestoreBtn: 'ডিক্রিপ্ট ও রিস্টোর করুন',
     wrongBackupSecret: 'পিন, ব্যাকআপ পাসওয়ার্ড বা রিকভারি কী ভুল হয়েছে, অথবা ফাইলটি পরিবর্তিত হয়েছে।',
+    includePhotosBackupToggle: 'ভাড়াটিয়া ও রসিদের ছবি এই ব্যাকআপে রাখুন',
+    includePhotosBackupStatus: '{count}টি ছবি ({size})',
+    excludePhotosBackupWarning: 'ফাইল ছোট রাখতে ছবি বাদ দেওয়া হয়েছে। পরে এই ব্যাকআপ থেকে রিস্টোর করলে ভাড়াটিয়া বা রসিদের ছবি থাকবে না।',
+    backupDateLabel: 'ব্যাকআপের তারিখ',
+    backupSizeLabel: 'আকার',
+    backupVersionLabel: 'ফরম্যাট সংস্করণ',
+    backupPhotosLabel: 'ছবি',
+    backupPhotosIncluded: 'ছবি সহ',
+    backupPhotosIncludedCount: 'ছবি সহ ({count}টি)',
+    backupPhotosExcluded: 'ছবি ছাড়া (শুধু হিসাব)',
+    backupPhotosLegacyUnknown: 'অজানা (পুরনো এনক্রিপ্টেড ফরম্যাট)',
+    backupEncryptedBadge: 'AES-256-GCM এনক্রিপ্টেড',
+    restoreKeepExistingPhotosNotice: 'এই ব্যাকআপে কোনো ছবি নেই। নিচে আলাদাভাবে নির্বাচন না করলে আপনার ফোনে থাকা বর্তমান {count}টি ছবি নিরাপদে রাখা হবে।',
+    restoreDeleteExistingPhotosCheckbox: 'এই ডিভাইসে থাকা পুরনো ছবিগুলোও মুছে ফেলুন',
+    restoreFailedError: 'এই ব্যাকআপটি রিস্টোর করা যায়নি। আপনার ফোনের আগের তথ্য অপরিবর্তিত রাখা হয়েছে।',
 
     incompleteDbTitle: 'ডিভাইস এনক্রিপশন সম্পন্ন হয়নি',
     incompleteDbBody: 'সঠিক এনক্রিপশন সেটআপ ছাড়া আগের তথ্য পাওয়া গেছে। ভাড়াটিয়ার NID, ছবি ও আর্থিক তথ্য সুরক্ষিত রাখতে অ্যাপ আনএনক্রিপ্টেড তথ্য খুলবে না।',
     eraseAndStartFreshBtn: 'অসম্পূর্ণ তথ্য মুছে নতুন করে শুরু করুন',
 
     driveSectionTitle: 'গুগল ড্রাইভ এনক্রিপ্টেড ব্যাকআপ (ঐচ্ছিক)',
-    drivePrivacyNote: 'আপনার গুগল ড্রাইভে পাঠানোর আগেই ফোনে AES-256-GCM দিয়ে ব্যাকআপটি এনক্রিপ্ট করা হয় এবং অ্যাপের গোপন ফোল্ডারে থাকে।',
+    drivePrivacyNote: 'আপনার গুগল ড্রাইভে পাঠানোর আগেই ফোনে AES-256-GCM দিয়ে ব্যাকআপটি এনক্রিপ্ট করা হয়।',
+    driveAppFolderNotE2eeNote: 'নোট: গুগল ড্রাইভের গোপন appDataFolder কেবল ড্রাইভ তালিকায় ফাইল লুকিয়ে রাখে—এটি এন্ড-টু-এন্ড এনক্রিপশন দেয় না। উপরে ব্যবহৃত ক্লায়েন্ট-সাইড AES-256-GCM এনক্রিপশনই আপনার তথ্য সুরক্ষিত করে।',
     lastDriveBackupLabel: 'সর্বশেষ গুগল ড্রাইভ ব্যাকআপ',
     signInWithGoogle: 'Sign in with Google',
     signingInWithGoogle: 'সাইন ইন হচ্ছে...',
@@ -867,6 +915,9 @@ export const STRINGS = {
     driveSessionExpired: 'চালিয়ে যেতে অনুগ্রহ করে আবার গুগল দিয়ে সাইন ইন করুন।',
     driveApiDisabledError: 'এই অ্যাপ প্রজেক্টের জন্য Google Drive API এখনো চালু করা হয়নি। Google Cloud Console → APIs & Services → Library থেকে "Google Drive API" চালু করুন।',
     drivePermissionMissingError: 'গুগল ড্রাইভের অনুমতি দেওয়া হয়নি। অনুগ্রহ করে আবার সাইন ইন করে গুগল ড্রাইভের টিক বক্সে টিক দিন।',
+    driveNetworkError: 'গুগল ড্রাইভের সাথে যোগাযোগের সময় ইন্টারনেট সংযোগ বিচ্ছিন্ন হয়েছে। ফোনের তথ্য অপরিবর্তিত আছে।',
+    driveTimeoutError: 'গুগল ড্রাইভ থেকে সাড়া পেতে বেশি সময় লাগছে। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+    driveInvalidPayloadError: 'ড্রাইভ থেকে ডাউনলোড করা ব্যাকআপ অসম্পূর্ণ বা নষ্ট হয়েছে। ফোনের তথ্য অপরিবর্তিত আছে।',
     driveErrorGeneric: 'এই মুহূর্তে গুগল ড্রাইভের সাথে সংযোগ করা যাচ্ছে না। আবার চেষ্টা করুন।',
     driveSetupRestoreTitle: 'অথবা গুগল ড্রাইভ থেকে ফিরিয়ে আনুন',
     driveSetupRestoreHint: 'আগে গুগল ড্রাইভে ব্যাকআপ রেখে থাকলে সাইন ইন করে সব তথ্য ফিরিয়ে আনুন।',

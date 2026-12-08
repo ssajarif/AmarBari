@@ -9,6 +9,13 @@ interface ConfirmDialogProps {
   message: string;
   confirmLabel?: string;
   danger?: boolean;
+  metadataItems?: Array<{ label: string; value: string }>;
+  warningNotice?: string;
+  checkboxOption?: {
+    label: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  };
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -20,6 +27,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   message,
   confirmLabel,
   danger = true,
+  metadataItems,
+  warningNotice,
+  checkboxOption,
   onConfirm,
   onCancel,
 }) => {
@@ -27,18 +37,57 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="w-full max-w-md rounded-2xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-6 shadow-xl">
+      <div className="w-full max-w-md rounded-2xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-6 shadow-xl my-auto">
         <h2 id="confirm-dialog-title" className="text-2xl font-bold mb-3">
           {title}
         </h2>
-        <p className="text-lg text-[var(--text-secondary)] mb-6 leading-relaxed">
+        <p className="text-lg text-[var(--text-secondary)] mb-4 leading-relaxed">
           {message}
         </p>
+
+        {metadataItems && metadataItems.length > 0 && (
+          <dl className="mb-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 space-y-1.5 text-sm">
+            {metadataItems.map((item) => (
+              <div
+                key={item.label}
+                className="flex items-baseline justify-between gap-3"
+              >
+                <dt className="text-[var(--text-secondary)] font-semibold shrink-0">
+                  {item.label}:
+                </dt>
+                <dd className="font-bold text-right break-words tabular-nums">
+                  {item.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
+        {warningNotice && (
+          <div className="mb-4 rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3 text-sm font-semibold leading-relaxed">
+            {warningNotice}
+          </div>
+        )}
+
+        {checkboxOption && (
+          <label className="mb-5 min-h-[52px] flex items-start gap-3 p-3 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checkboxOption.checked}
+              onChange={(e) => checkboxOption.onChange(e.target.checked)}
+              className="w-5 h-5 mt-0.5 accent-[var(--accent-primary)] shrink-0"
+            />
+            <span className="text-sm font-bold leading-snug">
+              {checkboxOption.label}
+            </span>
+          </label>
+        )}
+
         <div className="flex flex-wrap gap-3 justify-end">
           <button
             type="button"

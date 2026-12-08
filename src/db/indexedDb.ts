@@ -590,13 +590,50 @@ export async function deletePropertyCascadeAtomic(params: {
   );
 }
 
+export const CURRENT_BACKUP_VERSION = 3;
+
+export interface BackupPayloadMetadata {
+  version: number;
+  exportedAt: string;
+  includesPhotos: boolean;
+  photoCount: number;
+  estimatedBytes: number;
+}
+
+export function inspectBackupPayload(
+  payload: FullBackupPayload
+): BackupPayloadMetadata {
+  const version = typeof payload.version === 'number' ? payload.version : 2;
+  const includesPhotos =
+    typeof payload.includesPhotos === 'boolean'
+      ? payload.includesPhotos
+      : Array.isArray(payload.photos);
+  const photoCount = Array.isArray(payload.photos) ? payload.photos.length : 0;
+  let estimatedBytes = 0;
+  try {
+    estimatedBytes = new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+  } catch {
+    estimatedBytes = 0;
+  }
+  return {
+    version,
+    exportedAt: payload.exportedAt || '',
+    includesPhotos,
+    photoCount,
+    estimatedBytes,
+  };
+}
+
 export async function buildBackupPayload(
-  includePhotos = false
+  options: boolean | { includePhotos: boolean }
 ): Promise<FullBackupPayload> {
+  const includePhotos =
+    typeof options === 'boolean' ? options : Boolean(options.includePhotos);
   const data = await loadAllAppData();
   return {
-    version: 2,
+    version: CURRENT_BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
+    includesPhotos: includePhotos,
     properties: data.properties,
     units: data.units,
     tenants: data.tenants,
@@ -619,7 +656,8 @@ export async function buildBackupPayload(
 
 export async function createSnapshot(
   kind: 'daily' | 'pre_action',
-  label: string
+  label: string,
+  includePhotos = false
 ): Promise<DataSnapshot | null> {
   const data = await loadAllAppData();
   if (data.properties.length === 0 && data.units.length === 0) {
@@ -638,7 +676,9 @@ export async function createSnapshot(
     if (alreadyToday) return null;
   }
 
-  const payload = await buildBackupPayload();
+  // Daily and pre-action safety snapshots default to ledger/text records
+  // to stay lightweight within browser IndexedDB quotas, recorded explicitly via includesPhotos.
+  const payload = await buildBackupPayload({ includePhotos });
   const snapshot: DataSnapshot = {
     id: `snap_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     kind,
@@ -670,10 +710,26 @@ export async function createSnapshot(
   return snapshot;
 }
 
+export interface RestoreBackupOptions {
+  /**
+   * When restoring a backup that does NOT include photos, existing device photos
+   * are preserved by default. Set to `true` ONLY after explicit user confirmation.
+   */
+  clearExistingPhotosIfMissing?: boolean;
+}
+
 export async function restoreFromBackupPayload(
   payload: FullBackupPayload,
-  preserveSecuritySettings = true
+  preserveSecuritySettings = true,
+  options?: RestoreBackupOptions
 ): Promise<void> {
+  if (
+    !payload ||
+    !Array.isArray(payload.properties) ||
+    !Array.isArray(payload.units)
+  ) {
+    throw new Error('Invalid backup payload structure.');
+  }
   const currentSettings = await loadSettings();
   const firstPropId = payload.properties?.[0]?.id || null;
 
@@ -709,6 +765,10 @@ export async function restoreFromBackupPayload(
   };
 
   const { publicPart, protectedPart } = splitAppSettings(restoredSettings);
+  const backupIncludesPhotos =
+    typeof payload.includesPhotos === 'boolean'
+      ? payload.includesPhotos
+      : Array.isArray(payload.photos);
 
   // Encrypt all restored collections OUTSIDE IndexedDB transaction first
   const [
@@ -751,13 +811,27 @@ export async function restoreFromBackupPayload(
         encryptSensitiveRecord('payments', pay)
       )
     ),
-    payload.photos
+    backupIncludesPhotos
       ? Promise.all(
-          payload.photos.map((ph) => encryptSensitiveRecord('photos', ph))
+          (payload.photos || []).map((ph) =>
+            encryptSensitiveRecord('photos', ph)
+          )
         )
       : Promise.resolve(null),
     encryptSensitiveRecord('protectedMeta', protectedPart),
   ]);
+
+  const photoOps: AtomicStoreOp[] = backupIncludesPhotos
+    ? [
+        {
+          storeName: 'photos',
+          clear: true,
+          putEnvelopes: photoEnvs || [],
+        },
+      ]
+    : options?.clearExistingPhotosIfMissing === true
+      ? [{ storeName: 'photos', clear: true }]
+      : [];
 
   const ops: AtomicStoreOp[] = [
     { storeName: 'properties', clear: true, putEnvelopes: propEnvs },
@@ -767,9 +841,7 @@ export async function restoreFromBackupPayload(
     { storeName: 'termsHistory', clear: true, putEnvelopes: termsEnvs },
     { storeName: 'monthlyCharges', clear: true, putEnvelopes: chargeEnvs },
     { storeName: 'payments', clear: true, putEnvelopes: paymentEnvs },
-    ...(photoEnvs
-      ? [{ storeName: 'photos' as const, clear: true, putEnvelopes: photoEnvs }]
-      : []),
+    ...photoOps,
     { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
   ];
 

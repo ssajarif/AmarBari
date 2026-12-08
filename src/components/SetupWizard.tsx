@@ -14,6 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { generateQuickUnitNames } from '../engine/ledgerEngine';
+import type { RestoreBackupOptions } from '../db/indexedDb';
 import type {
   EncryptedBackupEnvelope,
   EncryptionMetadata,
@@ -46,7 +47,10 @@ interface SetupWizardProps {
     propertyAddress: string;
     unitNames: string[];
   }) => Promise<void>;
-  onImportBackup: (payload: FullBackupPayload) => Promise<void>;
+  onImportBackup: (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => Promise<void>;
   onLoadSample: () => Promise<void>;
 }
 
@@ -82,6 +86,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [propertyAddress, setPropertyAddress] = useState('');
   const [pendingEncryptedBackup, setPendingEncryptedBackup] =
     useState<EncryptedBackupEnvelope | null>(null);
+  const [pendingEncryptedFileSize, setPendingEncryptedFileSize] = useState<
+    number | undefined
+  >(undefined);
 
   // Step 3: Units
   const [letterFrom, setLetterFrom] = useState('A');
@@ -221,6 +228,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
       if (isEncryptedBackupEnvelope(parsed)) {
+        setPendingEncryptedFileSize(file.size > 0 ? file.size : undefined);
         setPendingEncryptedBackup(parsed);
         return;
       }
@@ -234,7 +242,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         setErrorMsg(t(lang, 'invalidBackupFile'));
         return;
       }
-      await onImportBackup(plain);
+      await onImportBackup(plain, { clearExistingPhotosIfMissing: false });
     } catch {
       setErrorMsg(t(lang, 'invalidBackupFile'));
     } finally {
@@ -850,10 +858,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         mode="decrypt"
         envelope={pendingEncryptedBackup}
         lang={lang}
-        onCancel={() => setPendingEncryptedBackup(null)}
+        banglaNumerals={banglaNumerals}
+        fileSizeBytes={pendingEncryptedFileSize}
+        onCancel={() => {
+          setPendingEncryptedBackup(null);
+          setPendingEncryptedFileSize(undefined);
+        }}
         onDecrypted={async (decrypted) => {
           setPendingEncryptedBackup(null);
-          await onImportBackup(decrypted);
+          setPendingEncryptedFileSize(undefined);
+          try {
+            await onImportBackup(decrypted, {
+              clearExistingPhotosIfMissing: false,
+            });
+          } catch {
+            setErrorMsg(t(lang, 'restoreFailedError'));
+          }
         }}
       />
     </div>

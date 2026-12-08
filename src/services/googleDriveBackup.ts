@@ -33,6 +33,9 @@ let cachedAccessToken: string | null = null;
 export type DriveErrorCategory =
   | 'api_disabled'
   | 'insufficient_permissions'
+  | 'network'
+  | 'timeout'
+  | 'invalid_payload'
   | 'other';
 
 export class DriveAuthExpiredError extends Error {
@@ -68,6 +71,11 @@ export interface DriveBackupFileItem {
   name: string;
   modifiedTime: string;
   size?: string;
+  appProperties?: {
+    payloadVersion?: string;
+    includesPhotos?: string;
+    encrypted?: string;
+  };
 }
 
 export function initGoogleDriveAuth(
@@ -116,6 +124,50 @@ export function getCachedDriveAccessToken(): string | null {
 
 export function getCurrentFirebaseUser(): User | null {
   return auth.currentUser;
+}
+
+const DEFAULT_DRIVE_TIMEOUT_MS = 30_000;
+const TRANSFER_DRIVE_TIMEOUT_MS = 60_000;
+
+async function driveFetch(
+  url: string,
+  accessToken: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_DRIVE_TIMEOUT_MS
+): Promise<Response> {
+  if (!accessToken || !accessToken.trim()) {
+    throw new DriveAuthExpiredError();
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers || {}),
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new DriveApiError({
+        category: 'timeout',
+        status: 0,
+        detail: 'Google Drive request timed out before completion.',
+      });
+    }
+    throw new DriveApiError({
+      category: 'network',
+      status: 0,
+      detail:
+        err instanceof Error && err.message
+          ? err.message
+          : 'Network connection failed while contacting Google Drive.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function throwIfDriveError(res: Response): Promise<void> {
@@ -188,20 +240,26 @@ export async function listDriveBackups(
 ): Promise<DriveBackupFileItem[]> {
   const params = new URLSearchParams({
     spaces: 'appDataFolder',
-    fields: 'files(id,name,modifiedTime,size)',
+    fields: 'files(id,name,modifiedTime,size,appProperties)',
     pageSize: '20',
   });
 
-  const res = await fetch(
+  const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    }
+    accessToken,
+    { method: 'GET' }
   );
   await throwIfDriveError(res);
-  const json = (await res.json()) as { files?: DriveBackupFileItem[] };
+  let json: { files?: DriveBackupFileItem[] };
+  try {
+    json = (await res.json()) as { files?: DriveBackupFileItem[] };
+  } catch {
+    throw new DriveApiError({
+      category: 'invalid_payload',
+      status: res.status,
+      detail: 'Received malformed file list from Google Drive.',
+    });
+  }
   return (json.files || [])
     .filter((f) => f.name.endsWith('.json'))
     .sort((a, b) => (b.modifiedTime || '').localeCompare(a.modifiedTime || ''));
@@ -221,12 +279,23 @@ export async function uploadDriveBackup(
   )}-${String(now.getDate()).padStart(2, '0')}-${String(
     now.getHours()
   ).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-  const fileName = `amar-bari-encrypted-backup-${stamp}.json`;
+  const includesPhotosFlag =
+    typeof envelope.includesPhotos === 'boolean'
+      ? envelope.includesPhotos
+      : true;
+  const fileName = `amar-bari-encrypted-backup-${stamp}${
+    includesPhotosFlag ? '' : '-no-photos'
+  }.json`;
 
   const metadata = {
     name: fileName,
     parents: ['appDataFolder'],
     mimeType: 'application/json',
+    appProperties: {
+      payloadVersion: String(envelope.payloadVersion ?? 3),
+      includesPhotos: includesPhotosFlag ? 'true' : 'false',
+      encrypted: 'AES-256-GCM',
+    },
   };
 
   const boundary = `amar_bari_boundary_${Date.now()}_${Math.random()
@@ -242,37 +311,62 @@ export async function uploadDriveBackup(
     `${JSON.stringify(envelope)}\r\n` +
     `--${boundary}--`;
 
-  const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size',
+  const res = await driveFetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size,appProperties',
+    accessToken,
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
         'Content-Type': `multipart/related; boundary=${boundary}`,
       },
       body: multipartBody,
-    }
+    },
+    TRANSFER_DRIVE_TIMEOUT_MS
   );
   await throwIfDriveError(res);
-  return (await res.json()) as DriveBackupFileItem;
+  let uploaded: DriveBackupFileItem;
+  try {
+    uploaded = (await res.json()) as DriveBackupFileItem;
+  } catch {
+    throw new DriveApiError({
+      category: 'invalid_payload',
+      status: res.status,
+      detail: 'Upload response from Google Drive was incomplete.',
+    });
+  }
+  if (!uploaded?.id) {
+    throw new DriveApiError({
+      category: 'invalid_payload',
+      status: res.status,
+      detail: 'Google Drive upload did not return a confirmed file ID.',
+    });
+  }
+  return uploaded;
 }
 
 export async function downloadDriveBackup(
   accessToken: string,
   fileId: string
 ): Promise<EncryptedBackupEnvelope | FullBackupPayload> {
-  const res = await fetch(
+  const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
       fileId
     )}?alt=media`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    }
+    accessToken,
+    { method: 'GET' },
+    TRANSFER_DRIVE_TIMEOUT_MS
   );
   await throwIfDriveError(res);
-  const parsed = (await res.json()) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = (await res.json()) as unknown;
+  } catch {
+    throw new DriveApiError({
+      category: 'invalid_payload',
+      status: res.status,
+      detail: 'Downloaded backup file is incomplete or corrupted.',
+    });
+  }
   if (isEncryptedBackupEnvelope(parsed)) {
     return parsed;
   }
@@ -283,7 +377,11 @@ export async function downloadDriveBackup(
     plain.properties.length === 0 ||
     !Array.isArray(plain.units)
   ) {
-    throw new Error('Invalid backup payload');
+    throw new DriveApiError({
+      category: 'invalid_payload',
+      status: res.status,
+      detail: 'Downloaded file is not a valid Amar Bari backup.',
+    });
   }
   return plain;
 }
@@ -292,14 +390,10 @@ export async function deleteDriveBackup(
   accessToken: string,
   fileId: string
 ): Promise<void> {
-  const res = await fetch(
+  const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
-    {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    }
+    accessToken,
+    { method: 'DELETE' }
   );
   await throwIfDriveError(res);
 }

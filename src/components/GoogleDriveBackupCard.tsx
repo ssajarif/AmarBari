@@ -3,15 +3,22 @@ import type { User } from 'firebase/auth';
 import {
   Cloud,
   CloudUpload,
+  Image as ImageIcon,
+  Lock,
   LogOut,
   RefreshCw,
   RotateCcw,
   Trash2,
   WifiOff,
 } from 'lucide-react';
-import { buildBackupPayload } from '../db/indexedDb';
+import {
+  buildBackupPayload,
+  inspectBackupPayload,
+  type RestoreBackupOptions,
+} from '../db/indexedDb';
 import { useOnlineStatus } from '../hooks/usePWA';
 import {
+  formatBytesLabel,
   formatDateTimeDDMMYYYY,
   formatNumber,
   t,
@@ -51,18 +58,26 @@ interface GoogleDriveBackupCardProps {
   restoreOnly?: boolean;
   storedPinHash?: string | null;
   secretKind?: LockSecretKind;
+  existingPhotoCount?: number;
+  existingPhotosSizeBytes?: number;
   onDriveBackupSaved?: (isoTimestamp: string) => Promise<void>;
-  onRestoreBackup: (payload: FullBackupPayload) => Promise<void>;
+  onRestoreBackup: (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => Promise<void>;
 }
 
-function formatBytesLabel(sizeStr: string | undefined, bn: boolean): string {
-  const bytes = Number(sizeStr || 0);
-  if (!Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${formatNumber(bytes, bn)} B`;
-  const kb = Math.round(bytes / 1024);
-  if (kb < 1024) return `${formatNumber(kb, bn)} KB`;
-  const mb = (bytes / (1024 * 1024)).toFixed(1);
-  return `${formatNumber(mb, bn)} MB`;
+function getDriveFilePhotoStatus(
+  file: DriveBackupFileItem
+): 'included' | 'excluded' | 'unknown' {
+  if (file.appProperties?.includesPhotos === 'true') return 'included';
+  if (
+    file.appProperties?.includesPhotos === 'false' ||
+    file.name.includes('-no-photos')
+  ) {
+    return 'excluded';
+  }
+  return 'unknown';
 }
 
 export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
@@ -72,6 +87,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   restoreOnly = false,
   storedPinHash,
   secretKind,
+  existingPhotoCount = 0,
+  existingPhotosSizeBytes = 0,
   onDriveBackupSaved,
   onRestoreBackup,
 }) => {
@@ -99,9 +116,21 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   const [showEncryptDriveModal, setShowEncryptDriveModal] = useState(false);
   const [pendingEncryptedEnvelope, setPendingEncryptedEnvelope] =
     useState<EncryptedBackupEnvelope | null>(null);
+  const [pendingEncryptedSizeBytes, setPendingEncryptedSizeBytes] = useState<
+    number | undefined
+  >(undefined);
+  const [pendingRestorePayload, setPendingRestorePayload] =
+    useState<FullBackupPayload | null>(null);
+  const [clearPhotosOnRestore, setClearPhotosOnRestore] = useState(false);
 
   const handleDriveError = useCallback(
-    (err: unknown, fallbackKey: 'driveErrorGeneric' | 'invalidBackupFile' = 'driveErrorGeneric') => {
+    (
+      err: unknown,
+      fallbackKey:
+        | 'driveErrorGeneric'
+        | 'invalidBackupFile'
+        | 'restoreFailedError' = 'driveErrorGeneric'
+    ) => {
       if (err instanceof DriveAuthExpiredError) {
         setAccessToken(null);
         setNeedsAuth(true);
@@ -123,8 +152,25 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
           setErrorDetail(`[${err.status}] ${err.detail}`);
           return;
         }
+        if (err.category === 'network') {
+          setErrorMsg(t(lang, 'driveNetworkError'));
+          setErrorDetail(err.detail);
+          return;
+        }
+        if (err.category === 'timeout') {
+          setErrorMsg(t(lang, 'driveTimeoutError'));
+          setErrorDetail(err.detail);
+          return;
+        }
+        if (err.category === 'invalid_payload') {
+          setErrorMsg(t(lang, 'driveInvalidPayloadError'));
+          setErrorDetail(err.detail);
+          return;
+        }
         setErrorMsg(t(lang, fallbackKey));
-        setErrorDetail(`[${err.status}${err.reason ? ` · ${err.reason}` : ''}] ${err.detail}`);
+        setErrorDetail(
+          `[${err.status}${err.reason ? ` · ${err.reason}` : ''}] ${err.detail}`
+        );
         return;
       }
       setErrorMsg(t(lang, fallbackKey));
@@ -226,7 +272,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
 
   const executeEncryptedBackupUpload = async (
     backupSecret: string,
-    usedAppSecret?: boolean
+    usedAppSecret?: boolean,
+    includePhotos = true
   ) => {
     if (!accessToken) {
       setNeedsAuth(true);
@@ -234,7 +281,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     }
     setBusyAction('backup');
     try {
-      const payload = await buildBackupPayload(true);
+      const payload = await buildBackupPayload({ includePhotos });
       const envelope =
         usedAppSecret && storedPinHash
           ? await encryptBackupPayloadWithAppSecret({
@@ -260,7 +307,24 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     }
   };
 
-  const executeRestore = async (file: DriveBackupFileItem) => {
+  const applyRestoredPayload = async (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => {
+    setBusyAction('restore');
+    setErrorMsg('');
+    setErrorDetail('');
+    try {
+      await onRestoreBackup(payload, options);
+      setStatusMsg(t(lang, 'backupRestoredSuccess'));
+    } catch (err) {
+      handleDriveError(err, 'restoreFailedError');
+    } finally {
+      setBusyAction('none');
+    }
+  };
+
+  const executeDownloadAndPrepareRestore = async (file: DriveBackupFileItem) => {
     if (!isOnline) {
       setErrorMsg(t(lang, 'driveOfflineNotice'));
       setErrorDetail('');
@@ -280,11 +344,22 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     try {
       const downloaded = await downloadDriveBackup(accessToken, file.id);
       if (isEncryptedBackupEnvelope(downloaded)) {
+        const parsedSize = Number(file.size || 0);
+        setPendingEncryptedSizeBytes(
+          Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : undefined
+        );
         setPendingEncryptedEnvelope(downloaded);
         return;
       }
-      await onRestoreBackup(downloaded);
-      setStatusMsg(t(lang, 'backupRestoredSuccess'));
+      if (restoreOnly) {
+        await onRestoreBackup(downloaded, {
+          clearExistingPhotosIfMissing: false,
+        });
+        setStatusMsg(t(lang, 'backupRestoredSuccess'));
+      } else {
+        setClearPhotosOnRestore(false);
+        setPendingRestorePayload(downloaded);
+      }
     } catch (err) {
       handleDriveError(err, 'invalidBackupFile');
     } finally {
@@ -320,6 +395,17 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     }
   };
 
+  const pendingPayloadMeta = pendingRestorePayload
+    ? inspectBackupPayload(pendingRestorePayload)
+    : null;
+  const pendingPayloadSize = pendingPayloadMeta
+    ? formatBytesLabel(pendingPayloadMeta.estimatedBytes, banglaNumerals)
+    : '';
+  const shouldWarnKeepPhotos =
+    Boolean(pendingPayloadMeta) &&
+    !pendingPayloadMeta!.includesPhotos &&
+    existingPhotoCount > 0;
+
   return (
     <div
       className={
@@ -342,6 +428,11 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
             ? t(lang, 'driveSetupRestoreHint')
             : t(lang, 'drivePrivacyNote')}
         </p>
+        {!restoreOnly && (
+          <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+            {t(lang, 'driveAppFolderNotE2eeNote')}
+          </p>
+        )}
       </div>
 
       {!restoreOnly && (
@@ -467,20 +558,57 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
               <div className="space-y-2.5">
                 {backups.map((file) => {
                   const sizeLabel = formatBytesLabel(file.size, banglaNumerals);
+                  const photoState = getDriveFilePhotoStatus(file);
+                  const versionLabel = file.appProperties?.payloadVersion
+                    ? `v${formatNumber(
+                        file.appProperties.payloadVersion,
+                        banglaNumerals
+                      )}`
+                    : '';
+                  const isEncrypted =
+                    Boolean(file.appProperties?.encrypted) ||
+                    file.name.includes('-encrypted-');
                   return (
                     <div
                       key={file.id}
                       className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1">
                         <p className="font-bold text-base tabular-nums">
                           {formatDateTimeDDMMYYYY(
                             file.modifiedTime,
                             banglaNumerals
                           )}
                           {sizeLabel ? ` · ${sizeLabel}` : ''}
+                          {versionLabel ? ` · ${versionLabel}` : ''}
                         </p>
-                        <p className="text-sm text-[var(--text-secondary)] truncate">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                          {isEncrypted && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]">
+                              <Lock className="w-3 h-3" aria-hidden="true" />
+                              <span>{t(lang, 'backupEncryptedBadge')}</span>
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                              photoState === 'included'
+                                ? 'border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                                : photoState === 'excluded'
+                                  ? 'border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)]'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <ImageIcon className="w-3 h-3" aria-hidden="true" />
+                            <span>
+                              {photoState === 'included'
+                                ? t(lang, 'backupPhotosIncluded')
+                                : photoState === 'excluded'
+                                  ? t(lang, 'backupPhotosExcluded')
+                                  : t(lang, 'backupPhotosLegacyUnknown')}
+                            </span>
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)] truncate">
                           {file.name}
                         </p>
                       </div>
@@ -491,7 +619,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
                           disabled={busyAction !== 'none' || !isOnline}
                           onClick={() => {
                             if (restoreOnly) {
-                              void executeRestore(file);
+                              void executeDownloadAndPrepareRestore(file);
                             } else {
                               setPendingRestoreFile(file);
                             }
@@ -529,18 +657,134 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         </div>
       )}
 
+      {/* Initial confirmation before downloading/unlocking a Drive backup */}
       <ConfirmDialog
         open={!!pendingRestoreFile}
         lang={lang}
         title={t(lang, 'restoreFromDriveBtn')}
         message={t(lang, 'confirmRestoreBackup')}
         danger={false}
+        metadataItems={
+          pendingRestoreFile
+            ? [
+                {
+                  label: t(lang, 'backupDateLabel'),
+                  value: formatDateTimeDDMMYYYY(
+                    pendingRestoreFile.modifiedTime,
+                    banglaNumerals
+                  ),
+                },
+                ...(formatBytesLabel(pendingRestoreFile.size, banglaNumerals)
+                  ? [
+                      {
+                        label: t(lang, 'backupSizeLabel'),
+                        value: formatBytesLabel(
+                          pendingRestoreFile.size,
+                          banglaNumerals
+                        ),
+                      },
+                    ]
+                  : []),
+                {
+                  label: t(lang, 'backupPhotosLabel'),
+                  value:
+                    getDriveFilePhotoStatus(pendingRestoreFile) === 'included'
+                      ? t(lang, 'backupPhotosIncluded')
+                      : getDriveFilePhotoStatus(pendingRestoreFile) ===
+                          'excluded'
+                        ? t(lang, 'backupPhotosExcluded')
+                        : t(lang, 'backupPhotosLegacyUnknown'),
+                },
+              ]
+            : undefined
+        }
         onCancel={() => setPendingRestoreFile(null)}
         onConfirm={() => {
           const target = pendingRestoreFile;
           setPendingRestoreFile(null);
           if (target) {
-            void executeRestore(target);
+            void executeDownloadAndPrepareRestore(target);
+          }
+        }}
+      />
+
+      {/* Post-decryption confirmation for applying restored payload with explicit photo preservation */}
+      <ConfirmDialog
+        open={!!pendingRestorePayload}
+        lang={lang}
+        title={t(lang, 'restoreFromDriveBtn')}
+        message={t(lang, 'confirmRestoreBackup')}
+        danger={false}
+        metadataItems={
+          pendingPayloadMeta
+            ? [
+                {
+                  label: t(lang, 'backupDateLabel'),
+                  value: formatDateTimeDDMMYYYY(
+                    pendingPayloadMeta.exportedAt,
+                    banglaNumerals
+                  ),
+                },
+                ...(pendingPayloadSize
+                  ? [
+                      {
+                        label: t(lang, 'backupSizeLabel'),
+                        value: pendingPayloadSize,
+                      },
+                    ]
+                  : []),
+                {
+                  label: t(lang, 'backupVersionLabel'),
+                  value: `v${formatNumber(
+                    pendingPayloadMeta.version,
+                    banglaNumerals
+                  )}`,
+                },
+                {
+                  label: t(lang, 'backupPhotosLabel'),
+                  value: pendingPayloadMeta.includesPhotos
+                    ? t(lang, 'backupPhotosIncludedCount').replace(
+                        '{count}',
+                        formatNumber(
+                          pendingPayloadMeta.photoCount,
+                          banglaNumerals
+                        )
+                      )
+                    : t(lang, 'backupPhotosExcluded'),
+                },
+              ]
+            : undefined
+        }
+        warningNotice={
+          shouldWarnKeepPhotos
+            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
+                '{count}',
+                formatNumber(existingPhotoCount, banglaNumerals)
+              )
+            : undefined
+        }
+        checkboxOption={
+          shouldWarnKeepPhotos
+            ? {
+                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+                checked: clearPhotosOnRestore,
+                onChange: setClearPhotosOnRestore,
+              }
+            : undefined
+        }
+        onCancel={() => {
+          setPendingRestorePayload(null);
+          setClearPhotosOnRestore(false);
+        }}
+        onConfirm={() => {
+          const payload = pendingRestorePayload;
+          const shouldClear = clearPhotosOnRestore;
+          setPendingRestorePayload(null);
+          setClearPhotosOnRestore(false);
+          if (payload) {
+            void applyRestoredPayload(payload, {
+              clearExistingPhotosIfMissing: shouldClear,
+            });
           }
         }}
       />
@@ -569,8 +813,12 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         mode="export"
         target="drive"
         lang={lang}
+        banglaNumerals={banglaNumerals}
         storedPinHash={storedPinHash}
         secretKind={secretKind}
+        photoCount={existingPhotoCount}
+        photosSizeBytes={existingPhotosSizeBytes}
+        defaultIncludePhotos={true}
         onCancel={() => setShowEncryptDriveModal(false)}
         onConfirmEncrypt={executeEncryptedBackupUpload}
       />
@@ -580,11 +828,23 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         mode="decrypt"
         envelope={pendingEncryptedEnvelope}
         lang={lang}
-        onCancel={() => setPendingEncryptedEnvelope(null)}
+        banglaNumerals={banglaNumerals}
+        fileSizeBytes={pendingEncryptedSizeBytes}
+        onCancel={() => {
+          setPendingEncryptedEnvelope(null);
+          setPendingEncryptedSizeBytes(undefined);
+        }}
         onDecrypted={async (decrypted) => {
           setPendingEncryptedEnvelope(null);
-          await onRestoreBackup(decrypted);
-          setStatusMsg(t(lang, 'backupRestoredSuccess'));
+          setPendingEncryptedSizeBytes(undefined);
+          if (restoreOnly) {
+            await applyRestoredPayload(decrypted, {
+              clearExistingPhotosIfMissing: false,
+            });
+          } else {
+            setClearPhotosOnRestore(false);
+            setPendingRestorePayload(decrypted);
+          }
         }}
       />
     </div>

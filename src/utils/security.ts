@@ -824,6 +824,10 @@ export async function encryptBackupPayload(
     key,
     plaintext
   );
+  const includesPhotos =
+    typeof payload.includesPhotos === 'boolean'
+      ? payload.includesPhotos
+      : Array.isArray(payload.photos);
   return {
     format: 'amar-bari-encrypted-backup',
     backupEncVersion: BACKUP_ENVELOPE_VERSION,
@@ -833,6 +837,8 @@ export async function encryptBackupPayload(
     salt: toBase64Url(salt),
     iv: toBase64Url(iv),
     exportedAt: payload.exportedAt,
+    payloadVersion: typeof payload.version === 'number' ? payload.version : 2,
+    includesPhotos,
     ciphertext: toBase64Url(new Uint8Array(cipherBuf)),
   };
 }
@@ -1415,7 +1421,10 @@ export async function validateWebAuthnClientData(params: {
       'WebAuthn challenge verification failed.'
     );
   }
-  if (parsed.origin !== params.expectedOrigin || parsed.crossOrigin === true) {
+  if (
+    parsed.origin !== params.expectedOrigin ||
+    (parsed.crossOrigin !== undefined && parsed.crossOrigin !== false)
+  ) {
     throw new WebAuthnUnlockError(
       'verification_failed',
       'WebAuthn origin mismatch.'
@@ -1653,25 +1662,27 @@ async function derivePrfWrappingKek(
     );
   }
   const { subtle } = getWebCrypto();
-  const baseKey = await subtle.importKey(
-    'raw',
-    toArrayBuffer(prfOutput),
-    'HKDF',
-    false,
-    ['deriveKey']
-  );
-  return subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: toArrayBuffer(prfSalt),
-      info: toArrayBuffer(WEBAUTHN_HKDF_INFO),
-    },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['wrapKey', 'unwrapKey']
-  );
+  const prfBuffer = toArrayBuffer(prfOutput);
+  const prfView = new Uint8Array(prfBuffer);
+  try {
+    const baseKey = await subtle.importKey('raw', prfBuffer, 'HKDF', false, [
+      'deriveKey',
+    ]);
+    return await subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: toArrayBuffer(prfSalt),
+        info: toArrayBuffer(WEBAUTHN_HKDF_INFO),
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['wrapKey', 'unwrapKey']
+    );
+  } finally {
+    prfView.fill(0);
+  }
 }
 
 export async function wrapDekWithPrfOutput(params: {
@@ -1733,7 +1744,12 @@ export function classifyWebAuthnError(err: unknown): WebAuthnFailureReason {
     if (name === 'InvalidStateError') {
       return 'invalid_state';
     }
-    if (name === 'NotSupportedError' || name === 'SecurityError') {
+    if (
+      name === 'NotSupportedError' ||
+      name === 'SecurityError' ||
+      name === 'ConstraintError' ||
+      name === 'NotReadableError'
+    ) {
       return 'unsupported';
     }
   }
@@ -2080,11 +2096,17 @@ export async function registerWebAuthnUnlock(params: {
     prfOutput = verified.prfOutput;
   }
 
-  const { wrappedDek, dekIv } = await wrapDekWithPrfOutput({
-    extractableDek,
-    prfOutput,
-    prfSalt,
-  });
+  let wrappedDekResult: { wrappedDek: Uint8Array; dekIv: Uint8Array };
+  try {
+    wrappedDekResult = await wrapDekWithPrfOutput({
+      extractableDek,
+      prfOutput,
+      prfSalt,
+    });
+  } finally {
+    prfOutput.fill(0);
+  }
+  const { wrappedDek, dekIv } = wrappedDekResult;
 
   return {
     version: WEBAUTHN_META_VERSION,
@@ -2181,6 +2203,7 @@ export async function unlockEncryptionWithWebAuthn(
     };
   }
 
+  let verifiedPrfOutput: Uint8Array | null = null;
   try {
     const verified = await verifyAndExtractAssertion({
       credential: assertionCred as PublicKeyCredential,
@@ -2192,6 +2215,7 @@ export async function unlockEncryptionWithWebAuthn(
       publicKeySpki: parsed.publicKeySpki,
       publicKeyAlg: parsed.publicKeyAlg,
     });
+    verifiedPrfOutput = verified.prfOutput;
 
     const runtimeDek = await unwrapDekWithPrfOutput({
       wrappedDek: parsed.wrappedDek,
@@ -2213,5 +2237,7 @@ export async function unlockEncryptionWithWebAuthn(
       reason: classifyWebAuthnError(err),
       signatureVerifiedLocally: false,
     };
+  } finally {
+    verifiedPrfOutput?.fill(0);
   }
 }

@@ -241,6 +241,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       alertMessage = t(lang, 'fingerprintCancelled');
     } else if (webauthnErrorReason === 'prf_unavailable') {
       alertMessage = t(lang, 'fingerprintPrfUnsupported');
+    } else if (webauthnErrorReason === 'unsupported') {
+      alertMessage = t(lang, 'fingerprintStatusUnsupported');
     } else {
       alertMessage = t(lang, 'fingerprintFailed');
     }

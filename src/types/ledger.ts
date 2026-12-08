@@ -127,6 +127,8 @@ export interface EncryptedBackupEnvelope {
   salt: string;
   iv: string;
   exportedAt: string;
+  payloadVersion?: number;
+  includesPhotos?: boolean;
   ciphertext: string;
 }
 
@@ -184,6 +186,7 @@ export type AppSettings = PublicAppSettings & Omit<ProtectedAppMeta, 'id'>;
 export interface FullBackupPayload {
   version: number;
   exportedAt: string;
+  includesPhotos?: boolean;
   properties: Property[];
   units: Unit[];
   tenants: Tenant[];

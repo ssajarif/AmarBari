@@ -30,15 +30,21 @@ import type {
   Unit,
 } from '../types/ledger';
 import {
+  formatBytesLabel,
   formatDateTimeDDMMYYYY,
   formatNumber,
   t,
 } from '../i18n/translations';
 import {
+  inspectBackupPayload,
+  type RestoreBackupOptions,
+} from '../db/indexedDb';
+import {
   checkWebAuthnCapabilities,
   isEncryptedBackupEnvelope,
   isValidPassphrase,
   isValidPin4,
+  parseWebAuthnMetadata,
   WebAuthnUnlockError,
   type WebAuthnCapabilities,
 } from '../utils/security';
@@ -52,6 +58,8 @@ interface SettingsViewProps {
   properties: Property[];
   allUnits: Unit[];
   snapshots: DataSnapshot[];
+  photoCount?: number;
+  photosSizeBytes?: number;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onUpdateLockSecret: (params: {
     currentSecret: string;
@@ -70,8 +78,14 @@ interface SettingsViewProps {
   onUpdateProperty: (property: Property) => Promise<void>;
   onDeleteProperty: (propertyId: string) => Promise<void>;
   onRequestExportBackup: () => void;
-  onImportBackup: (payload: FullBackupPayload) => Promise<void>;
-  onRestoreSnapshot: (snapshot: DataSnapshot) => Promise<void>;
+  onImportBackup: (
+    payload: FullBackupPayload,
+    options?: RestoreBackupOptions
+  ) => Promise<void>;
+  onRestoreSnapshot: (
+    snapshot: DataSnapshot,
+    options?: RestoreBackupOptions
+  ) => Promise<void>;
   onLoadSample: () => Promise<void>;
   onResetApp: () => Promise<void>;
 }
@@ -81,6 +95,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   properties,
   allUnits,
   snapshots,
+  photoCount = 0,
+  photosSizeBytes = 0,
   onUpdateSettings,
   onUpdateLockSecret,
   onEnableWebAuthnUnlock,
@@ -112,6 +128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savingSecret, setSavingSecret] = useState(false);
 
   // WebAuthn PRF Biometric / Passkey unlock state
+  const validWebAuthnMeta = parseWebAuthnMetadata(settings.webauthnMeta);
   const [webauthnCaps, setWebauthnCaps] = useState<WebAuthnCapabilities | null>(
     null
   );
@@ -143,14 +160,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     useState<Property | null>(null);
 
   const [statusBanner, setStatusBanner] = useState('');
+  const [errorBanner, setErrorBanner] = useState('');
   const [pendingEncryptedImport, setPendingEncryptedImport] =
     useState<EncryptedBackupEnvelope | null>(null);
+  const [pendingEncryptedSizeBytes, setPendingEncryptedSizeBytes] = useState<
+    number | undefined
+  >(undefined);
   const [pendingImport, setPendingImport] = useState<FullBackupPayload | null>(
     null
   );
+  const [clearPhotosOnImport, setClearPhotosOnImport] = useState(false);
   const [pendingSnapshot, setPendingSnapshot] = useState<DataSnapshot | null>(
     null
   );
+  const [clearPhotosOnSnapshot, setClearPhotosOnSnapshot] = useState(false);
   const [confirmLoadSample, setConfirmLoadSample] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -255,6 +278,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await onDisableWebAuthnUnlock();
       setBioMsg(t(lang, 'fingerprintDisabled'));
+    } catch {
+      setBioError(t(lang, 'fingerprintFailed'));
     } finally {
       setSavingBio(false);
     }
@@ -264,10 +289,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setErrorBanner('');
+    setStatusBanner('');
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
       if (isEncryptedBackupEnvelope(parsed)) {
+        setPendingEncryptedSizeBytes(file.size > 0 ? file.size : undefined);
         setPendingEncryptedImport(parsed);
         return;
       }
@@ -277,17 +305,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         !Array.isArray(plain.properties) ||
         !Array.isArray(plain.units)
       ) {
-        setStatusBanner(t(lang, 'invalidBackupFile'));
+        setErrorBanner(t(lang, 'invalidBackupFile'));
         return;
       }
+      setClearPhotosOnImport(false);
       setPendingImport(plain);
     } catch {
-      setStatusBanner(t(lang, 'invalidBackupFile'));
+      setErrorBanner(t(lang, 'invalidBackupFile'));
     }
   };
 
+  const pendingImportMeta = pendingImport
+    ? inspectBackupPayload(pendingImport)
+    : null;
+  const pendingImportSize = pendingImportMeta
+    ? formatBytesLabel(pendingImportMeta.estimatedBytes, bn)
+    : '';
+  const warnImportPhotos =
+    Boolean(pendingImportMeta) &&
+    !pendingImportMeta!.includesPhotos &&
+    photoCount > 0;
+
+  const pendingSnapshotMeta = pendingSnapshot
+    ? inspectBackupPayload(pendingSnapshot.payload)
+    : null;
+  const pendingSnapshotSize = pendingSnapshotMeta
+    ? formatBytesLabel(pendingSnapshotMeta.estimatedBytes, bn)
+    : '';
+  const warnSnapshotPhotos =
+    Boolean(pendingSnapshotMeta) &&
+    !pendingSnapshotMeta!.includesPhotos &&
+    photoCount > 0;
+
   return (
     <div className="space-y-6">
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-4 text-lg font-bold"
+        >
+          {errorBanner}
+        </div>
+      )}
+
       {statusBanner && (
         <div className="rounded-xl border border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)] p-4 text-lg font-bold">
           {statusBanner}
@@ -874,7 +934,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <div className="space-y-1 flex-1 min-w-0">
                 <p className="text-base font-bold">
-                  {settings.webauthnMeta
+                  {validWebAuthnMeta
                     ? t(lang, 'fingerprintStatusOn')
                     : webauthnCaps?.supported
                       ? t(lang, 'fingerprintStatusReady')
@@ -900,7 +960,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {settings.webauthnMeta ? (
+            {validWebAuthnMeta ? (
               onDisableWebAuthnUnlock && (
                 <button
                   type="button"
@@ -1065,6 +1125,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           lastDriveBackupAt={settings.lastDriveBackupAt}
           storedPinHash={settings.pinHash}
           secretKind={currentKind}
+          existingPhotoCount={photoCount}
+          existingPhotosSizeBytes={photosSizeBytes}
           onDriveBackupSaved={(iso) =>
             onUpdateSettings({ lastDriveBackupAt: iso })
           }
@@ -1083,26 +1145,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {snapshots.length > 0 && (
             <div className="space-y-2">
-              {snapshots.map((snap) => (
-                <div
-                  key={snap.id}
-                  className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div>
-                    <p className="font-bold text-base">{snap.label}</p>
-                    <p className="text-sm text-[var(--text-secondary)] tabular-nums">
-                      {formatDateTimeDDMMYYYY(snap.createdAt, bn)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPendingSnapshot(snap)}
-                    className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base"
+              {snapshots.map((snap) => {
+                const snapMeta = inspectBackupPayload(snap.payload);
+                const snapSize = formatBytesLabel(snapMeta.estimatedBytes, bn);
+                return (
+                  <div
+                    key={snap.id}
+                    className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] flex flex-wrap items-center justify-between gap-3"
                   >
-                    {t(lang, 'restoreThisCopyBtn')}
-                  </button>
-                </div>
-              ))}
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="font-bold text-base">{snap.label}</p>
+                      <p className="text-sm text-[var(--text-secondary)] tabular-nums">
+                        {formatDateTimeDDMMYYYY(snap.createdAt, bn)}
+                        {snapSize ? ` · ${snapSize}` : ''} · v
+                        {formatNumber(snapMeta.version, bn)}
+                      </p>
+                      <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                        {snapMeta.includesPhotos
+                          ? t(lang, 'backupPhotosIncludedCount').replace(
+                              '{count}',
+                              formatNumber(snapMeta.photoCount, bn)
+                            )
+                          : t(lang, 'backupPhotosExcluded')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearPhotosOnSnapshot(false);
+                        setPendingSnapshot(snap);
+                      }}
+                      className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base"
+                    >
+                      {t(lang, 'restoreThisCopyBtn')}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1151,14 +1230,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         title={t(lang, 'restoreBackupFileBtn')}
         message={t(lang, 'confirmRestoreBackup')}
         danger={false}
-        onCancel={() => setPendingImport(null)}
+        metadataItems={
+          pendingImportMeta
+            ? [
+                {
+                  label: t(lang, 'backupDateLabel'),
+                  value: formatDateTimeDDMMYYYY(
+                    pendingImportMeta.exportedAt,
+                    bn
+                  ),
+                },
+                ...(pendingImportSize
+                  ? [
+                      {
+                        label: t(lang, 'backupSizeLabel'),
+                        value: pendingImportSize,
+                      },
+                    ]
+                  : []),
+                {
+                  label: t(lang, 'backupVersionLabel'),
+                  value: `v${formatNumber(pendingImportMeta.version, bn)}`,
+                },
+                {
+                  label: t(lang, 'backupPhotosLabel'),
+                  value: pendingImportMeta.includesPhotos
+                    ? t(lang, 'backupPhotosIncludedCount').replace(
+                        '{count}',
+                        formatNumber(pendingImportMeta.photoCount, bn)
+                      )
+                    : t(lang, 'backupPhotosExcluded'),
+                },
+              ]
+            : undefined
+        }
+        warningNotice={
+          warnImportPhotos
+            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
+                '{count}',
+                formatNumber(photoCount, bn)
+              )
+            : undefined
+        }
+        checkboxOption={
+          warnImportPhotos
+            ? {
+                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+                checked: clearPhotosOnImport,
+                onChange: setClearPhotosOnImport,
+              }
+            : undefined
+        }
+        onCancel={() => {
+          setPendingImport(null);
+          setClearPhotosOnImport(false);
+        }}
         onConfirm={() => {
           if (!pendingImport) return;
           const payload = pendingImport;
+          const clearPhotos = clearPhotosOnImport;
           setPendingImport(null);
-          void onImportBackup(payload).then(() =>
-            setStatusBanner(t(lang, 'backupRestoredSuccess'))
-          );
+          setClearPhotosOnImport(false);
+          setErrorBanner('');
+          setStatusBanner('');
+          void onImportBackup(payload, {
+            clearExistingPhotosIfMissing: clearPhotos,
+          })
+            .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
+            .catch(() => setErrorBanner(t(lang, 'restoreFailedError')));
         }}
       />
 
@@ -1168,14 +1307,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         title={t(lang, 'restoreDailyTitle')}
         message={t(lang, 'confirmRestoreBackup')}
         danger={false}
-        onCancel={() => setPendingSnapshot(null)}
+        metadataItems={
+          pendingSnapshotMeta
+            ? [
+                {
+                  label: t(lang, 'backupDateLabel'),
+                  value: formatDateTimeDDMMYYYY(
+                    pendingSnapshot?.createdAt ||
+                      pendingSnapshotMeta.exportedAt,
+                    bn
+                  ),
+                },
+                ...(pendingSnapshotSize
+                  ? [
+                      {
+                        label: t(lang, 'backupSizeLabel'),
+                        value: pendingSnapshotSize,
+                      },
+                    ]
+                  : []),
+                {
+                  label: t(lang, 'backupVersionLabel'),
+                  value: `v${formatNumber(pendingSnapshotMeta.version, bn)}`,
+                },
+                {
+                  label: t(lang, 'backupPhotosLabel'),
+                  value: pendingSnapshotMeta.includesPhotos
+                    ? t(lang, 'backupPhotosIncludedCount').replace(
+                        '{count}',
+                        formatNumber(pendingSnapshotMeta.photoCount, bn)
+                      )
+                    : t(lang, 'backupPhotosExcluded'),
+                },
+              ]
+            : undefined
+        }
+        warningNotice={
+          warnSnapshotPhotos
+            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
+                '{count}',
+                formatNumber(photoCount, bn)
+              )
+            : undefined
+        }
+        checkboxOption={
+          warnSnapshotPhotos
+            ? {
+                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+                checked: clearPhotosOnSnapshot,
+                onChange: setClearPhotosOnSnapshot,
+              }
+            : undefined
+        }
+        onCancel={() => {
+          setPendingSnapshot(null);
+          setClearPhotosOnSnapshot(false);
+        }}
         onConfirm={() => {
           if (!pendingSnapshot) return;
           const snap = pendingSnapshot;
+          const clearPhotos = clearPhotosOnSnapshot;
           setPendingSnapshot(null);
-          void onRestoreSnapshot(snap).then(() =>
-            setStatusBanner(t(lang, 'backupRestoredSuccess'))
-          );
+          setClearPhotosOnSnapshot(false);
+          setErrorBanner('');
+          setStatusBanner('');
+          void onRestoreSnapshot(snap, {
+            clearExistingPhotosIfMissing: clearPhotos,
+          })
+            .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
+            .catch(() => setErrorBanner(t(lang, 'restoreFailedError')));
         }}
       />
 
@@ -1229,9 +1429,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         mode="decrypt"
         envelope={pendingEncryptedImport}
         lang={lang}
-        onCancel={() => setPendingEncryptedImport(null)}
+        banglaNumerals={bn}
+        fileSizeBytes={pendingEncryptedSizeBytes}
+        onCancel={() => {
+          setPendingEncryptedImport(null);
+          setPendingEncryptedSizeBytes(undefined);
+        }}
         onDecrypted={async (decrypted) => {
           setPendingEncryptedImport(null);
+          setPendingEncryptedSizeBytes(undefined);
+          setClearPhotosOnImport(false);
           setPendingImport(decrypted);
         }}
       />
