@@ -271,10 +271,10 @@ export default function App() {
     };
   }, []);
 
-  // Helper to update settings
+  // Helper to update settings safely without stale closure overwrites
   const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
-    if (!data) return;
-    const next: AppSettings = { ...data.settings, ...partial };
+    const latest = await loadSettings();
+    const next: AppSettings = { ...latest, ...partial };
     await saveSettings(next);
     await reloadData();
   };
@@ -312,6 +312,7 @@ export default function App() {
       setupCompleted: true,
       activePropertyId: property.id,
       pinHash: payload.pinHash,
+      pinLockout: null,
       biometricEnabled: payload.biometricEnabled,
       biometricCredentialId: payload.biometricCredentialId,
       firstDataCreatedAt: now,
@@ -414,6 +415,7 @@ export default function App() {
       await saveSettings({
         ...latest,
         pinHash: security.pinHash,
+        pinLockout: null,
         biometricEnabled: security.biometricEnabled,
         biometricCredentialId: security.biometricCredentialId,
       });
@@ -964,9 +966,19 @@ export default function App() {
         lang={lang}
         banglaNumerals={bn}
         pinHash={data.settings.pinHash}
+        initialLockout={data.settings.pinLockout ?? null}
         biometricEnabled={data.settings.biometricEnabled}
         biometricCredentialId={data.settings.biometricCredentialId}
-        onUnlock={() => setIsLocked(false)}
+        onPinLockoutChange={(nextLockout) =>
+          handleUpdateSettings({ pinLockout: nextLockout })
+        }
+        onUnlock={async (upgradedPinHash) => {
+          await handleUpdateSettings({
+            pinLockout: null,
+            ...(upgradedPinHash ? { pinHash: upgradedPinHash } : {}),
+          });
+          setIsLocked(false);
+        }}
       />
     );
   }

@@ -198,12 +198,15 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setErrorMsg('');
     try {
       const security = await resolveStep1Security();
+      setPinInput('');
       await onCompleteSetup({
         propertyName: propertyName.trim(),
         propertyAddress: propertyAddress.trim(),
         unitNames: cleanUnits,
         ...security,
       });
+    } catch {
+      setErrorMsg(t(lang, 'pinCryptoUnsupported'));
     } finally {
       setSaving(false);
     }

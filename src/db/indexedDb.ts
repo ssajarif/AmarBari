@@ -11,6 +11,7 @@ import type {
   Tenant,
   Unit,
 } from '../types/ledger';
+import { clearPinLockoutState } from '../utils/security';
 
 const DB_NAME = 'amar-bari-db';
 const DB_VERSION = 2;
@@ -40,6 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gridColumns: 3,
   activePropertyId: null,
   pinHash: null,
+  pinLockout: null,
   biometricEnabled: false,
   biometricCredentialId: null,
   autoLockMinutes: 5,
@@ -311,6 +313,7 @@ export async function restoreFromBackupPayload(
     ...(preserveSecuritySettings
       ? {
           pinHash: currentSettings.pinHash,
+          pinLockout: currentSettings.pinLockout ?? null,
           biometricEnabled: currentSettings.biometricEnabled,
           biometricCredentialId: currentSettings.biometricCredentialId,
           autoLockMinutes: currentSettings.autoLockMinutes,
@@ -334,6 +337,7 @@ export async function restoreFromBackupPayload(
 }
 
 export async function resetAllAppData(): Promise<void> {
+  clearPinLockoutState();
   await Promise.all(STORES.map((s) => clearStore(s)));
   await saveSettings({ ...DEFAULT_SETTINGS });
 }

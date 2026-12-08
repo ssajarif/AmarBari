@@ -91,6 +91,12 @@ export interface PhotoAsset {
   createdAt: string;
 }
 
+export interface PinLockoutState {
+  failedAttempts: number;
+  lockedUntilMs: number | null;
+  lastFailedAtMs: number | null;
+}
+
 export interface AppSettings {
   id: 'app_settings';
   setupCompleted: boolean;
@@ -101,6 +107,7 @@ export interface AppSettings {
   gridColumns: GridColumns;
   activePropertyId: string | null;
   pinHash: string | null;
+  pinLockout?: PinLockoutState | null;
   biometricEnabled: boolean;
   biometricCredentialId: string | null;
   autoLockMinutes: number; // 0 = immediate when backgrounded, 1, 5, 15, -1 = never

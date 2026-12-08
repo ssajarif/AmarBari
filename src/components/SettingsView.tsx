@@ -29,6 +29,7 @@ import {
   t,
 } from '../i18n/translations';
 import {
+  clearPinLockoutState,
   hashPin,
   isBiometricAvailable,
   registerBiometricCredential,
@@ -116,17 +117,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setPinMsg(t(lang, 'pinMismatch'));
       return;
     }
-    const hashed = await hashPin(pin1);
-    await onUpdateSettings({ pinHash: hashed });
-    setPin1('');
-    setPin2('');
-    setShowPinForm(false);
-    setPinMsg(t(lang, 'pinSaved'));
+    try {
+      const hashed = await hashPin(pin1);
+      clearPinLockoutState();
+      await onUpdateSettings({ pinHash: hashed, pinLockout: null });
+      setPin1('');
+      setPin2('');
+      setShowPinForm(false);
+      setPinMsg(t(lang, 'pinSaved'));
+    } catch {
+      setPinMsg(t(lang, 'pinCryptoUnsupported'));
+    }
   };
 
   const handleRemovePin = async () => {
+    clearPinLockoutState();
     await onUpdateSettings({
       pinHash: null,
+      pinLockout: null,
       biometricEnabled: false,
       biometricCredentialId: null,
     });
