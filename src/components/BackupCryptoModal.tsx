@@ -9,6 +9,7 @@ import {
   Lock,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
   Unlock,
 } from 'lucide-react';
 import { t } from '../i18n/translations';
@@ -16,24 +17,31 @@ import type {
   EncryptedBackupEnvelope,
   FullBackupPayload,
   Language,
+  LockSecretKind,
 } from '../types/ledger';
 import {
   BACKUP_PASSWORD_MIN_LENGTH,
   BackupCryptoError,
   decryptBackupPayload,
   generateBackupRecoveryKey,
+  verifyLockSecretCredential,
 } from '../utils/security';
 import { ConfirmDialog } from './ConfirmDialog';
 
-type ExportAuthMode = 'password' | 'recovery_key';
+type ExportAuthMode = 'app_secret' | 'password' | 'recovery_key';
 
 interface BackupCryptoExportModalProps {
   open: boolean;
   mode: 'export';
   target: 'json' | 'drive';
   lang: Language;
+  storedPinHash?: string | null;
+  secretKind?: LockSecretKind;
   onCancel: () => void;
-  onConfirmEncrypt: (backupSecret: string) => Promise<void>;
+  onConfirmEncrypt: (
+    backupSecret: string,
+    usedAppSecret?: boolean
+  ) => Promise<void>;
   onConfirmUnencryptedJson?: () => Promise<void>;
 }
 
@@ -52,9 +60,15 @@ export type BackupCryptoModalProps =
 
 export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
   const { open, mode, lang, onCancel } = props;
+  const hasAppSecretOption =
+    mode === 'export' && Boolean(props.storedPinHash);
+  const appSecretKind: LockSecretKind =
+    mode === 'export' ? props.secretKind || 'pin4' : 'pin4';
 
   // Export state
-  const [authMode, setAuthMode] = useState<ExportAuthMode>('password');
+  const [authMode, setAuthMode] = useState<ExportAuthMode>('app_secret');
+  const [appSecretInput, setAppSecretInput] = useState('');
+  const [showAppSecret, setShowAppSecret] = useState(false);
   const [pw1, setPw1] = useState('');
   const [pw2, setPw2] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -74,6 +88,9 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
     if (!open) return;
     setErrorMsg('');
     setBusy(false);
+    setAuthMode(hasAppSecretOption ? 'app_secret' : 'password');
+    setAppSecretInput('');
+    setShowAppSecret(false);
     setPw1('');
     setPw2('');
     setShowPw(false);
@@ -89,7 +106,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
         setRecoveryKey('');
       }
     }
-  }, [open, mode]);
+  }, [open, mode, hasAppSecretOption]);
 
   if (!open) return null;
 
@@ -108,6 +125,35 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
     e.preventDefault();
     if (props.mode !== 'export') return;
     setErrorMsg('');
+
+    if (authMode === 'app_secret') {
+      if (!appSecretInput.trim()) {
+        setErrorMsg(t(lang, 'requiredField'));
+        return;
+      }
+      setBusy(true);
+      try {
+        const check = await verifyLockSecretCredential(
+          appSecretInput,
+          props.storedPinHash,
+          appSecretKind
+        );
+        if (!check.valid) {
+          setErrorMsg(t(lang, 'currentSecretWrong'));
+          setBusy(false);
+          return;
+        }
+        await props.onConfirmEncrypt(appSecretInput, true);
+        setAppSecretInput('');
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : t(lang, 'invalidBackupFile')
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
 
     let chosenSecret = '';
     if (authMode === 'password') {
@@ -131,7 +177,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
 
     setBusy(true);
     try {
-      await props.onConfirmEncrypt(chosenSecret);
+      await props.onConfirmEncrypt(chosenSecret, false);
       setPw1('');
       setPw2('');
     } catch (err) {
@@ -200,14 +246,41 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                       ? t(lang, 'encryptedDriveBackupTitle')
                       : t(lang, 'encryptedBackupExportTitle')}
                   </h2>
-                  <p className="text-base text-[var(--text-secondary)]">
+                  <p className="text-sm sm:text-base text-[var(--text-secondary)]">
                     {t(lang, 'backupPasswordHint')}
                   </p>
                 </div>
               </div>
 
               {/* Auth Mode Selector */}
-              <div className="grid grid-cols-2 gap-2.5">
+              <div
+                className={`grid gap-2 ${
+                  hasAppSecretOption ? 'grid-cols-3' : 'grid-cols-2'
+                }`}
+              >
+                {hasAppSecretOption && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setAuthMode('app_secret');
+                      setErrorMsg('');
+                    }}
+                    className={`min-h-[60px] px-2 py-2 rounded-xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-1 text-center leading-tight ${
+                      authMode === 'app_secret'
+                        ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {appSecretKind === 'passphrase'
+                        ? t(lang, 'backupAuthModeAppPassphrase')
+                        : t(lang, 'backupAuthModeAppPin')}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={busy}
@@ -215,7 +288,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                     setAuthMode('password');
                     setErrorMsg('');
                   }}
-                  className={`min-h-[56px] px-3 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                  className={`min-h-[60px] px-2 py-2 rounded-xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-1 text-center leading-tight ${
                     authMode === 'password'
                       ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
@@ -224,6 +297,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                   <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{t(lang, 'backupAuthModePassword')}</span>
                 </button>
+
                 <button
                   type="button"
                   disabled={busy}
@@ -231,7 +305,7 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
                     setAuthMode('recovery_key');
                     setErrorMsg('');
                   }}
-                  className={`min-h-[56px] px-3 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                  className={`min-h-[60px] px-2 py-2 rounded-xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-1 text-center leading-tight ${
                     authMode === 'recovery_key'
                       ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
@@ -252,7 +326,70 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
               )}
 
               <form onSubmit={(e) => void handleExportSubmit(e)} className="space-y-4">
-                {authMode === 'password' ? (
+                {authMode === 'app_secret' ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-base font-bold mb-1">
+                        {appSecretKind === 'passphrase'
+                          ? t(lang, 'backupAppPassphraseLabel')
+                          : t(lang, 'backupAppPinLabel')}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type={showAppSecret ? 'text' : 'password'}
+                          inputMode={
+                            appSecretKind === 'pin4' ? 'numeric' : 'text'
+                          }
+                          maxLength={appSecretKind === 'pin4' ? 4 : 128}
+                          value={appSecretInput}
+                          onChange={(e) => {
+                            const val =
+                              appSecretKind === 'pin4'
+                                ? e.target.value.replace(/\D/g, '').slice(0, 4)
+                                : e.target.value;
+                            setAppSecretInput(val);
+                            setErrorMsg('');
+                          }}
+                          placeholder={
+                            appSecretKind === 'passphrase'
+                              ? t(lang, 'currentSecretLabel')
+                              : t(lang, 'backupAppPinPlaceholder')
+                          }
+                          className="flex-1 min-w-0 min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg tabular-nums"
+                          autoComplete="current-password"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAppSecret((v) => !v)}
+                          aria-label={
+                            showAppSecret
+                              ? t(lang, 'hideSecret')
+                              : t(lang, 'showSecret')
+                          }
+                          className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-bold text-base flex items-center gap-1.5 shrink-0"
+                        >
+                          {showAppSecret ? (
+                            <EyeOff className="w-5 h-5" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-5 h-5" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p
+                      className={`text-sm leading-relaxed rounded-xl p-3 border ${
+                        appSecretKind === 'pin4'
+                          ? 'border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {appSecretKind === 'passphrase'
+                        ? t(lang, 'backupAppPassphraseNote')
+                        : t(lang, 'backupAppPinNote')}
+                    </p>
+                  </div>
+                ) : authMode === 'password' ? (
                   <>
                     <div>
                       <label className="block text-base font-bold mb-1">

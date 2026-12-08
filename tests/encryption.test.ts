@@ -31,6 +31,7 @@ import {
   decryptSensitiveRecord,
   EMPTY_LOCKOUT_STATE,
   encryptBackupPayload,
+  encryptBackupPayloadWithAppSecret,
   EncryptionLockedError,
   EncryptionNotInitializedError,
   encryptSensitiveRecord,
@@ -542,5 +543,58 @@ describe('Amar Bari Encryption at Rest & Access Enforcement', () => {
       'passphrase'
     );
     expect(shortLegacyCheck.malformed).toBe(false);
+  });
+
+  test('8. Encrypts and restores backups with verified 4-digit App PIN while rejecting wrong App PIN', async () => {
+    const init = await initializeEncryptionWithSecret('4829', 'pin4');
+    await commitInitialEncryptionSetup({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      pinHash: init.pinHash,
+      encryptionMeta: init.encryptionMeta,
+    });
+    await putInStore('properties', {
+      id: 'prop_pin_backup',
+      name: 'Jamuna Villa',
+      address: 'Mirpur, Dhaka',
+      createdAt: '2026-03-01T00:00:00.000Z',
+    });
+    await putInStore('tenants', {
+      id: 't_pin_backup',
+      name: 'Tariqul Islam',
+      phone: '01722334455',
+      nidNumber: '1989555444333',
+      permanentAddress: 'Barishal',
+    });
+
+    const payload = await buildBackupPayload(true);
+
+    // Wrong current PIN is rejected
+    await expect(
+      encryptBackupPayloadWithAppSecret({
+        payload,
+        appSecret: '0000',
+        storedPinHash: init.pinHash,
+        secretKind: 'pin4',
+      })
+    ).rejects.toBeInstanceOf(BackupCryptoError);
+
+    // Verified current 4-digit app PIN encrypts with AES-256-GCM + PBKDF2-SHA256
+    const envelope = await encryptBackupPayloadWithAppSecret({
+      payload,
+      appSecret: '4829',
+      storedPinHash: init.pinHash,
+      secretKind: 'pin4',
+    });
+    expect(isEncryptedBackupEnvelope(envelope)).toBe(true);
+    expect(JSON.stringify(envelope)).not.toContain('4829');
+    expect(JSON.stringify(envelope)).not.toContain('1989555444333');
+
+    // Wrong PIN fails decrypt; valid 4-digit PIN restores intact
+    await expect(decryptBackupPayload(envelope, '9999')).rejects.toBeInstanceOf(
+      BackupCryptoError
+    );
+    const decrypted = await decryptBackupPayload(envelope, '4829');
+    expect(decrypted.properties[0]?.name).toBe('Jamuna Villa');
+    expect(decrypted.tenants[0]?.nidNumber).toBe('1989555444333');
   });
 });

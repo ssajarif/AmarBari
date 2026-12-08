@@ -1063,6 +1063,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           lang={lang}
           banglaNumerals={bn}
           lastDriveBackupAt={settings.lastDriveBackupAt}
+          storedPinHash={settings.pinHash}
+          secretKind={currentKind}
           onDriveBackupSaved={(iso) =>
             onUpdateSettings({ lastDriveBackupAt: iso })
           }

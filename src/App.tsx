@@ -71,6 +71,7 @@ import {
   clearPendingWebAuthnChallenge,
   clearPinLockoutState,
   encryptBackupPayload,
+  encryptBackupPayloadWithAppSecret,
   hasActiveEncryptionKey,
   registerWebAuthnUnlock,
   rewrapDekWithNewSecret,
@@ -602,9 +603,24 @@ export default function App() {
   };
 
   // Encrypted JSON Backup Export (default)
-  const handleExportEncryptedJson = async (backupSecret: string) => {
+  const handleExportEncryptedJson = async (
+    backupSecret: string,
+    usedAppSecret?: boolean
+  ) => {
     const payload = await buildBackupPayload(true);
-    const envelope = await encryptBackupPayload(payload, backupSecret);
+    const activePinHash = data?.settings.pinHash || publicSettings?.pinHash;
+    const activeSecretKind =
+      data?.settings.encryptionMeta?.secretKind ||
+      publicSettings?.encryptionMeta?.secretKind;
+    const envelope =
+      usedAppSecret && activePinHash
+        ? await encryptBackupPayloadWithAppSecret({
+            payload,
+            appSecret: backupSecret,
+            storedPinHash: activePinHash,
+            secretKind: activeSecretKind,
+          })
+        : await encryptBackupPayload(payload, backupSecret);
     const dateStr = new Date().toISOString().slice(0, 10);
     triggerJsonDownload(
       `amar-bari-encrypted-backup-${dateStr}.json`,
@@ -1765,6 +1781,8 @@ export default function App() {
         mode="export"
         target="json"
         lang={lang}
+        storedPinHash={data.settings.pinHash}
+        secretKind={data.settings.encryptionMeta?.secretKind}
         onCancel={() => setShowJsonExportModal(false)}
         onConfirmEncrypt={handleExportEncryptedJson}
         onConfirmUnencryptedJson={handleExportUnencryptedJson}

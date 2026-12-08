@@ -33,9 +33,11 @@ import type {
   EncryptedBackupEnvelope,
   FullBackupPayload,
   Language,
+  LockSecretKind,
 } from '../types/ledger';
 import {
   encryptBackupPayload,
+  encryptBackupPayloadWithAppSecret,
   isEncryptedBackupEnvelope,
 } from '../utils/security';
 import { BackupCryptoModal } from './BackupCryptoModal';
@@ -47,6 +49,8 @@ interface GoogleDriveBackupCardProps {
   banglaNumerals: boolean;
   lastDriveBackupAt?: string | null;
   restoreOnly?: boolean;
+  storedPinHash?: string | null;
+  secretKind?: LockSecretKind;
   onDriveBackupSaved?: (isoTimestamp: string) => Promise<void>;
   onRestoreBackup: (payload: FullBackupPayload) => Promise<void>;
 }
@@ -66,6 +70,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   banglaNumerals,
   lastDriveBackupAt,
   restoreOnly = false,
+  storedPinHash,
+  secretKind,
   onDriveBackupSaved,
   onRestoreBackup,
 }) => {
@@ -218,7 +224,10 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     setShowEncryptDriveModal(true);
   };
 
-  const executeEncryptedBackupUpload = async (backupSecret: string) => {
+  const executeEncryptedBackupUpload = async (
+    backupSecret: string,
+    usedAppSecret?: boolean
+  ) => {
     if (!accessToken) {
       setNeedsAuth(true);
       throw new Error(t(lang, 'driveSessionExpired'));
@@ -226,7 +235,15 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     setBusyAction('backup');
     try {
       const payload = await buildBackupPayload(true);
-      const envelope = await encryptBackupPayload(payload, backupSecret);
+      const envelope =
+        usedAppSecret && storedPinHash
+          ? await encryptBackupPayloadWithAppSecret({
+              payload,
+              appSecret: backupSecret,
+              storedPinHash,
+              secretKind,
+            })
+          : await encryptBackupPayload(payload, backupSecret);
       await uploadDriveBackup(accessToken, envelope);
       const nowIso = new Date().toISOString();
       if (onDriveBackupSaved) {
@@ -552,6 +569,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         mode="export"
         target="drive"
         lang={lang}
+        storedPinHash={storedPinHash}
+        secretKind={secretKind}
         onCancel={() => setShowEncryptDriveModal(false)}
         onConfirmEncrypt={executeEncryptedBackupUpload}
       />

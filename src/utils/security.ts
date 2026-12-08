@@ -782,15 +782,19 @@ async function deriveBackupAesKey(
 
 export async function encryptBackupPayload(
   payload: FullBackupPayload,
-  backupSecret: string
+  backupSecret: string,
+  options?: { allowVerifiedAppPin?: boolean }
 ): Promise<EncryptedBackupEnvelope> {
+  const minLength = options?.allowVerifiedAppPin
+    ? 4
+    : BACKUP_PASSWORD_MIN_LENGTH;
   if (
     typeof backupSecret !== 'string' ||
-    backupSecret.trim().length < BACKUP_PASSWORD_MIN_LENGTH
+    backupSecret.trim().length < minLength
   ) {
     throw new BackupCryptoError(
       'invalid_format',
-      `Backup password or recovery key must be at least ${BACKUP_PASSWORD_MIN_LENGTH} characters.`
+      `Backup password or recovery key must be at least ${minLength} characters.`
     );
   }
   let cryptoApi: Crypto;
@@ -831,6 +835,33 @@ export async function encryptBackupPayload(
     exportedAt: payload.exportedAt,
     ciphertext: toBase64Url(new Uint8Array(cipherBuf)),
   };
+}
+
+/**
+ * Verifies the user's current app PIN or passphrase against `storedPinHash`
+ * before encrypting a portable backup with that same secret, preventing typos
+ * while still enforcing the 10-character minimum on separate backup passwords.
+ */
+export async function encryptBackupPayloadWithAppSecret(params: {
+  payload: FullBackupPayload;
+  appSecret: string;
+  storedPinHash: unknown;
+  secretKind?: LockSecretKind;
+}): Promise<EncryptedBackupEnvelope> {
+  const check = await verifyLockSecretCredential(
+    params.appSecret,
+    params.storedPinHash,
+    params.secretKind
+  );
+  if (!check.valid) {
+    throw new BackupCryptoError(
+      'wrong_password',
+      'Current PIN or passphrase is incorrect.'
+    );
+  }
+  return encryptBackupPayload(params.payload, params.appSecret, {
+    allowVerifiedAppPin: true,
+  });
 }
 
 export async function decryptBackupPayload(
