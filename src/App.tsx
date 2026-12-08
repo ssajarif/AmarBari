@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   ChevronDown,
   Download,
@@ -12,17 +13,25 @@ import {
 } from 'lucide-react';
 import {
   buildBackupPayload,
-  clearStore,
+  commitInitialEncryptionSetup,
+  completeBuildingSetupAtomic,
   createSnapshot,
+  DEFAULT_PUBLIC_SETTINGS,
   DEFAULT_SETTINGS,
   deleteFromStore,
+  deletePropertyCascadeAtomic,
+  hasUnencryptedOrOrphanProtectedRecords,
+  isEncryptionConfigured,
   loadAllAppData,
+  loadPublicSettings,
+  loadSampleBuildingAtomic,
   loadSettings,
   putInStore,
   putManyInStore,
   requestPersistentStorage,
   resetAllAppData,
   restoreFromBackupPayload,
+  savePublicSettings,
   saveSettings,
   type AllAppData,
 } from './db/indexedDb';
@@ -38,21 +47,32 @@ import { t } from './i18n/translations';
 import type {
   AppSettings,
   DataSnapshot,
+  EncryptionMetadata,
   FullBackupPayload,
   GridColumns,
   Language,
   Lease,
   LeaseTermsHistory,
+  LockSecretKind,
   MonthlyCharge,
   MonthlyUnitLedger,
   Payment,
   PhotoAsset,
+  PinLockoutState,
   Property,
+  PublicAppSettings,
   Tenant,
   TermsBreakdown,
   Unit,
 } from './types/ledger';
 import { buildYearlySummaryData } from './utils/reportExporter';
+import {
+  clearActiveEncryptionKey,
+  clearPinLockoutState,
+  encryptBackupPayload,
+  hasActiveEncryptionKey,
+  rewrapDekWithNewSecret,
+} from './utils/security';
 import { LockScreen } from './components/LockScreen';
 import { SetupWizard } from './components/SetupWizard';
 import { UnitsGrid } from './components/UnitsGrid';
@@ -69,6 +89,8 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { PastTenantsModal } from './components/PastTenantsModal';
 import { ReceiptPreviewModal } from './components/ReceiptPreviewModal';
 import { ReportPrintModal } from './components/ReportPrintModal';
+import { BackupCryptoModal } from './components/BackupCryptoModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 type MainTab = 'units' | 'monthly' | 'dashboard' | 'settings';
 
@@ -84,7 +106,25 @@ interface UndoAction {
   restore: () => Promise<void>;
 }
 
+function triggerJsonDownload(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export default function App() {
+  const [publicSettings, setPublicSettings] =
+    useState<PublicAppSettings | null>(null);
+  const [hasOrphanDb, setHasOrphanDb] = useState(false);
+  const [bootError, setBootError] = useState('');
+  const [confirmOrphanReset, setConfirmOrphanReset] = useState(false);
+
   const [data, setData] = useState<AllAppData | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTab>('units');
@@ -103,6 +143,7 @@ export default function App() {
   const [activeReportModal, setActiveReportModal] = useState<
     'monthly' | 'yearly' | null
   >(null);
+  const [showJsonExportModal, setShowJsonExportModal] = useState(false);
   const backgroundTimestampRef = useRef<number | null>(null);
   const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
   const isOnline = useOnlineStatus();
@@ -110,17 +151,58 @@ export default function App() {
   const reloadData = useCallback(async () => {
     const loaded = await loadAllAppData();
     setData(loaded);
+    setPublicSettings({
+      id: loaded.settings.id,
+      language: loaded.settings.language,
+      banglaNumerals: loaded.settings.banglaNumerals,
+      themeMode: loaded.settings.themeMode,
+      highContrast: loaded.settings.highContrast,
+      autoLockMinutes: loaded.settings.autoLockMinutes,
+      pinHash: loaded.settings.pinHash,
+      pinLockout: loaded.settings.pinLockout,
+      encryptionMeta: loaded.settings.encryptionMeta,
+    });
     return loaded;
   }, []);
 
-  // Initial load + persistent storage + silent daily snapshot
-  useEffect(() => {
-    void (async () => {
+  const lockApplication = useCallback(() => {
+    clearActiveEncryptionKey();
+    setData(null);
+    setSubScreen({ type: 'none' });
+    setActivePastTenantsUnitId(null);
+    setActiveReceipt(null);
+    setActiveReportModal(null);
+    setUndoToast(null);
+    setShowJsonExportModal(false);
+    setIsLocked(true);
+  }, []);
+
+  const initializeBoot = useCallback(async () => {
+    setBootError('');
+    try {
       await requestPersistentStorage();
-      const loaded = await reloadData();
-      if (loaded.settings.pinHash) {
-        setIsLocked(true);
+      const [pub, orphan] = await Promise.all([
+        loadPublicSettings(),
+        hasUnencryptedOrOrphanProtectedRecords(),
+      ]);
+      setPublicSettings(pub);
+      setHasOrphanDb(orphan);
+
+      if (orphan || !isEncryptionConfigured(pub)) {
+        clearActiveEncryptionKey();
+        setData(null);
+        setIsLocked(false);
+        return;
       }
+
+      if (!hasActiveEncryptionKey()) {
+        setData(null);
+        setIsLocked(true);
+        return;
+      }
+
+      const loaded = await reloadData();
+      setIsLocked(false);
       if (loaded.settings.setupCompleted && loaded.properties.length > 0) {
         const label =
           loaded.settings.language === 'bn'
@@ -129,25 +211,39 @@ export default function App() {
         await createSnapshot('daily', label);
         await reloadData();
       }
-    })();
+    } catch {
+      clearActiveEncryptionKey();
+      setData(null);
+      setBootError('Could not access encrypted device storage.');
+    }
   }, [reloadData]);
 
+  // Initial boot
+  useEffect(() => {
+    void initializeBoot();
+  }, [initializeBoot]);
+
   // Apply Light / Dark / System & High-Contrast classes on <html>
+  const effectiveThemeMode =
+    data?.settings.themeMode || publicSettings?.themeMode || 'light';
+  const effectiveHighContrast =
+    data?.settings.highContrast ?? publicSettings?.highContrast ?? false;
+
   useEffect(() => {
     const root = document.documentElement;
-    const mode = data?.settings.themeMode || 'light';
     const media = window.matchMedia('(prefers-color-scheme: dark)');
 
     const applyTheme = () => {
       const isDark =
-        mode === 'dark' || (mode === 'system' && media.matches);
+        effectiveThemeMode === 'dark' ||
+        (effectiveThemeMode === 'system' && media.matches);
       if (isDark) {
         root.classList.add('dark');
       } else {
         root.classList.remove('dark');
       }
 
-      if (data?.settings.highContrast) {
+      if (effectiveHighContrast) {
         root.classList.add('high-contrast');
       } else {
         root.classList.remove('high-contrast');
@@ -162,30 +258,49 @@ export default function App() {
     applyTheme();
     media.addEventListener('change', applyTheme);
     return () => media.removeEventListener('change', applyTheme);
-  }, [data?.settings.themeMode, data?.settings.highContrast]);
+  }, [effectiveThemeMode, effectiveHighContrast]);
 
-  // Auto-lock when returning from background after configured timeout
+  // Auto-lock when background timeout expires (both in background timer and upon return)
   useEffect(() => {
+    let backgroundLockTimer: number | null = null;
+    const clearBgTimer = () => {
+      if (backgroundLockTimer !== null) {
+        window.clearTimeout(backgroundLockTimer);
+        backgroundLockTimer = null;
+      }
+    };
+
     const onVisibility = () => {
-      if (!data?.settings.pinHash) return;
-      const autoLockMins = data.settings.autoLockMinutes;
+      if (!publicSettings || !isEncryptionConfigured(publicSettings)) return;
+      const autoLockMins = publicSettings.autoLockMinutes;
       if (autoLockMins < 0) return;
 
       if (document.visibilityState === 'hidden') {
         backgroundTimestampRef.current = Date.now();
+        clearBgTimer();
+        if (autoLockMins > 0) {
+          backgroundLockTimer = window.setTimeout(() => {
+            backgroundTimestampRef.current = null;
+            lockApplication();
+          }, autoLockMins * 60 * 1000);
+        }
       } else if (document.visibilityState === 'visible') {
+        clearBgTimer();
         if (backgroundTimestampRef.current !== null) {
           const elapsedMs = Date.now() - backgroundTimestampRef.current;
           if (elapsedMs >= autoLockMins * 60 * 1000) {
-            setIsLocked(true);
+            lockApplication();
           }
           backgroundTimestampRef.current = null;
         }
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [data?.settings.pinHash, data?.settings.autoLockMinutes]);
+    return () => {
+      clearBgTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [publicSettings, lockApplication]);
 
   // Hide mobile bottom navigation bar only when virtual keyboard is open (text input focused)
   useEffect(() => {
@@ -249,7 +364,6 @@ export default function App() {
         return;
       }
 
-      // Only use viewport growth to detect keyboard dismissed via system back/down button
       if (currentHeight - prevHeight > 160) {
         setIsMobileKeyboardOpen(false);
       }
@@ -271,7 +385,69 @@ export default function App() {
     };
   }, []);
 
-  // Helper to update settings safely without stale closure overwrites
+  // Safe public-only preference change before encryption is initialized
+  const handleSetupLanguageChange = async (
+    language: Language,
+    banglaNumerals: boolean
+  ) => {
+    const latestPub = await loadPublicSettings();
+    const nextPub: PublicAppSettings = {
+      ...latestPub,
+      language,
+      banglaNumerals,
+    };
+    await savePublicSettings(nextPub);
+    setPublicSettings(nextPub);
+    if (hasActiveEncryptionKey() && isEncryptionConfigured(nextPub)) {
+      const latestFull = await loadSettings();
+      await saveSettings({ ...latestFull, language, banglaNumerals });
+      await reloadData();
+    }
+  };
+
+  // Initial encryption setup commitment (atomic public settings + protectedMeta)
+  const handleEncryptionInitialized = async (crypto: {
+    pinHash: string;
+    encryptionMeta: EncryptionMetadata;
+  }) => {
+    const latestPub = await loadPublicSettings();
+    const nextPub: PublicAppSettings = {
+      ...latestPub,
+      pinHash: crypto.pinHash,
+      encryptionMeta: crypto.encryptionMeta,
+      pinLockout: null,
+    };
+    await commitInitialEncryptionSetup(nextPub);
+    setPublicSettings(nextPub);
+    setHasOrphanDb(false);
+    await reloadData();
+  };
+
+  const handleLockoutPersist = async (nextLockout: PinLockoutState) => {
+    const latestPub = await loadPublicSettings();
+    const nextPub: PublicAppSettings = { ...latestPub, pinLockout: nextLockout };
+    await savePublicSettings(nextPub);
+    setPublicSettings(nextPub);
+  };
+
+  const handleUnlocked = async () => {
+    const latestPub = await loadPublicSettings();
+    const cleanedPub: PublicAppSettings = { ...latestPub, pinLockout: null };
+    await savePublicSettings(cleanedPub);
+    setPublicSettings(cleanedPub);
+    const loaded = await reloadData();
+    setIsLocked(false);
+    if (loaded.settings.setupCompleted && loaded.properties.length > 0) {
+      const label =
+        loaded.settings.language === 'bn'
+          ? 'দৈনিক স্বয়ংক্রিয় ব্যাকআপ'
+          : 'Daily automatic copy';
+      await createSnapshot('daily', label);
+      await reloadData();
+    }
+  };
+
+  // Helper to update unlocked settings safely without stale closure overwrites
   const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
     const latest = await loadSettings();
     const next: AppSettings = { ...latest, ...partial };
@@ -279,14 +455,33 @@ export default function App() {
     await reloadData();
   };
 
-  // Setup Wizard Completion
+  // Re-wrap DEK when changing PIN or passphrase in Settings
+  const handleUpdateLockSecret = async (params: {
+    currentSecret: string;
+    newSecret: string;
+    newKind: LockSecretKind;
+  }) => {
+    const latestPub = await loadPublicSettings();
+    const { pinHash, encryptionMeta } = await rewrapDekWithNewSecret({
+      currentSecret: params.currentSecret,
+      newSecret: params.newSecret,
+      newKind: params.newKind,
+      storedPinHash: latestPub.pinHash,
+      currentMeta: latestPub.encryptionMeta,
+    });
+    clearPinLockoutState();
+    await handleUpdateSettings({
+      pinHash,
+      encryptionMeta,
+      pinLockout: null,
+    });
+  };
+
+  // Setup Wizard Completion (atomic encrypted write)
   const handleCompleteSetup = async (payload: {
     propertyName: string;
     propertyAddress: string;
     unitNames: string[];
-    pinHash: string | null;
-    biometricEnabled: boolean;
-    biometricCredentialId: string | null;
   }) => {
     const now = new Date().toISOString();
     const property: Property = {
@@ -303,19 +498,16 @@ export default function App() {
       isHidden: false,
     }));
 
-    await putInStore('properties', property);
-    await putManyInStore('units', units);
-
-    const currentSettings = data?.settings || DEFAULT_SETTINGS;
-    await saveSettings({
-      ...currentSettings,
-      setupCompleted: true,
-      activePropertyId: property.id,
-      pinHash: payload.pinHash,
-      pinLockout: null,
-      biometricEnabled: payload.biometricEnabled,
-      biometricCredentialId: payload.biometricCredentialId,
-      firstDataCreatedAt: now,
+    const currentSettings = await loadSettings();
+    await completeBuildingSetupAtomic({
+      property,
+      units,
+      nextSettings: {
+        ...currentSettings,
+        setupCompleted: true,
+        activePropertyId: property.id,
+        firstDataCreatedAt: currentSettings.firstDataCreatedAt || now,
+      },
     });
     await createSnapshot(
       'daily',
@@ -326,7 +518,7 @@ export default function App() {
     await reloadData();
   };
 
-  // Load Sample Building
+  // Load Sample Building (atomic encrypted write)
   const handleLoadSample = async () => {
     if (data && data.properties.length > 0) {
       await createSnapshot(
@@ -338,32 +530,25 @@ export default function App() {
     }
 
     const sample = buildSampleBuildingData();
-    await Promise.all([
-      clearStore('properties'),
-      clearStore('units'),
-      clearStore('tenants'),
-      clearStore('leases'),
-      clearStore('termsHistory'),
-      clearStore('monthlyCharges'),
-      clearStore('payments'),
-      clearStore('photos'),
-    ]);
-    await Promise.all([
-      putInStore('properties', sample.property),
-      putManyInStore('units', sample.units),
-      putManyInStore('tenants', sample.tenants),
-      putManyInStore('leases', sample.leases),
-      putManyInStore('termsHistory', sample.termsHistory),
-      putManyInStore('payments', sample.payments),
-    ]);
+    const currentSettings = await loadSettings().catch(() => ({
+      ...DEFAULT_SETTINGS,
+      ...(publicSettings || {}),
+    }));
 
-    const currentSettings = data?.settings || DEFAULT_SETTINGS;
-    await saveSettings({
-      ...currentSettings,
-      setupCompleted: true,
-      activePropertyId: sample.property.id,
-      firstDataCreatedAt:
-        currentSettings.firstDataCreatedAt || new Date().toISOString(),
+    await loadSampleBuildingAtomic({
+      property: sample.property,
+      units: sample.units,
+      tenants: sample.tenants,
+      leases: sample.leases,
+      termsHistory: sample.termsHistory,
+      payments: sample.payments,
+      nextSettings: {
+        ...currentSettings,
+        setupCompleted: true,
+        activePropertyId: sample.property.id,
+        firstDataCreatedAt:
+          currentSettings.firstDataCreatedAt || new Date().toISOString(),
+      },
     });
     setSubScreen({ type: 'none' });
     setActiveTab('units');
@@ -371,21 +556,28 @@ export default function App() {
     await reloadData();
   };
 
-  // Export JSON Backup File (includes photos)
-  const handleExportBackup = async () => {
+  // Encrypted JSON Backup Export (default)
+  const handleExportEncryptedJson = async (backupSecret: string) => {
     const payload = await buildBackupPayload(true);
-    const json = JSON.stringify(payload, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const envelope = await encryptBackupPayload(payload, backupSecret);
     const dateStr = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `amar-bari-backup-${dateStr}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerJsonDownload(
+      `amar-bari-encrypted-backup-${dateStr}.json`,
+      JSON.stringify(envelope, null, 2)
+    );
+    setShowJsonExportModal(false);
+    await handleUpdateSettings({ lastExportAt: new Date().toISOString() });
+  };
 
+  // Explicit opt-in Unencrypted JSON Backup Export (after prominent warning dialog)
+  const handleExportUnencryptedJson = async () => {
+    const payload = await buildBackupPayload(true);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerJsonDownload(
+      `amar-bari-backup-UNENCRYPTED-${dateStr}.json`,
+      JSON.stringify(payload, null, 2)
+    );
+    setShowJsonExportModal(false);
     await handleUpdateSettings({ lastExportAt: new Date().toISOString() });
   };
 
@@ -401,25 +593,8 @@ export default function App() {
     await reloadData();
   };
 
-  const handleImportBackupFromSetup = async (
-    payload: FullBackupPayload,
-    security: {
-      pinHash: string | null;
-      biometricEnabled: boolean;
-      biometricCredentialId: string | null;
-    }
-  ) => {
-    await restoreFromBackupPayload(payload, false);
-    if (security.pinHash) {
-      const latest = await loadSettings();
-      await saveSettings({
-        ...latest,
-        pinHash: security.pinHash,
-        pinLockout: null,
-        biometricEnabled: security.biometricEnabled,
-        biometricCredentialId: security.biometricCredentialId,
-      });
-    }
+  const handleImportBackupFromSetup = async (payload: FullBackupPayload) => {
+    await restoreFromBackupPayload(payload, true);
     setSubScreen({ type: 'none' });
     setActiveTab('units');
     setSelectedMonth(getCurrentMonthKey());
@@ -440,9 +615,18 @@ export default function App() {
 
   const handleResetApp = async () => {
     await resetAllAppData();
+    setData(null);
     setSubScreen({ type: 'none' });
+    setActivePastTenantsUnitId(null);
+    setActiveReceipt(null);
+    setActiveReportModal(null);
+    setUndoToast(null);
+    setShowJsonExportModal(false);
     setActiveTab('units');
-    await reloadData();
+    setHasOrphanDb(false);
+    setIsLocked(false);
+    const pub = await loadPublicSettings();
+    setPublicSettings(pub);
   };
 
   // Active Property & Derived Data
@@ -494,7 +678,7 @@ export default function App() {
     return map;
   }, [data]);
 
-  // Ledgers for selectedMonth (Units Grid, Unit Detail, Monthly View)
+  // Ledgers for selectedMonth
   const currentMonthKey = getCurrentMonthKey();
 
   const selectedMonthLedgersByUnit = useMemo(() => {
@@ -566,7 +750,7 @@ export default function App() {
     });
   }, [data, activeProperty, selectedMonth]);
 
-  // Weekly Backup Reminder Check (> 7 days since most recent local export or Google Drive backup)
+  // Weekly Backup Reminder Check
   const showWeeklyBackupReminder = useMemo(() => {
     if (!data || !data.settings.setupCompleted) return false;
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -649,56 +833,52 @@ export default function App() {
       `${data.settings.language === 'bn' ? 'বাড়ি মুছে ফেলার আগে' : 'Before removing building'} (${target.name})`
     );
 
-    const unitIds = new Set(
-      data.units.filter((u) => u.propertyId === propertyId).map((u) => u.id)
-    );
-    const deletedLeases = data.leases.filter((l) => unitIds.has(l.unitId));
-    const leaseIds = new Set(deletedLeases.map((l) => l.id));
+    const unitIds = data.units
+      .filter((u) => u.propertyId === propertyId)
+      .map((u) => u.id);
+    const unitIdSet = new Set(unitIds);
+    const deletedLeases = data.leases.filter((l) => unitIdSet.has(l.unitId));
+    const leaseIds = deletedLeases.map((l) => l.id);
+    const leaseIdSet = new Set(leaseIds);
     const candidateTenantIds = new Set(deletedLeases.map((l) => l.tenantId));
     const remainingTenantIds = new Set(
       data.leases
-        .filter((l) => !leaseIds.has(l.id))
+        .filter((l) => !leaseIdSet.has(l.id))
         .map((l) => l.tenantId)
     );
 
-    const deletes: Array<Promise<void>> = [
-      deleteFromStore('properties', propertyId),
-    ];
-    for (const uId of unitIds) {
-      deletes.push(deleteFromStore('units', uId));
-    }
-    for (const lId of leaseIds) {
-      deletes.push(deleteFromStore('leases', lId));
-    }
-    for (const th of data.termsHistory) {
-      if (leaseIds.has(th.leaseId)) {
-        deletes.push(deleteFromStore('termsHistory', th.id));
-      }
-    }
-    for (const mc of data.monthlyCharges) {
-      if (leaseIds.has(mc.leaseId)) {
-        deletes.push(deleteFromStore('monthlyCharges', mc.id));
-      }
-    }
-    for (const pay of data.payments) {
-      if (pay.propertyId === propertyId || unitIds.has(pay.unitId)) {
-        deletes.push(deleteFromStore('payments', pay.id));
-      }
-    }
-    for (const tId of candidateTenantIds) {
-      if (!remainingTenantIds.has(tId)) {
-        deletes.push(deleteFromStore('tenants', tId));
-      }
-    }
-    await Promise.all(deletes);
+    const termsHistoryIds = data.termsHistory
+      .filter((th) => leaseIdSet.has(th.leaseId))
+      .map((th) => th.id);
+    const monthlyChargeIds = data.monthlyCharges
+      .filter((mc) => leaseIdSet.has(mc.leaseId))
+      .map((mc) => mc.id);
+    const paymentIds = data.payments
+      .filter((pay) => pay.propertyId === propertyId || unitIdSet.has(pay.unitId))
+      .map((pay) => pay.id);
+    const orphanTenantIds = Array.from(candidateTenantIds).filter(
+      (tId) => !remainingTenantIds.has(tId)
+    );
 
     const remainingProps = data.properties.filter((p) => p.id !== propertyId);
-    if (data.settings.activePropertyId === propertyId && remainingProps[0]) {
-      await saveSettings({
+    const nextActiveId =
+      data.settings.activePropertyId === propertyId && remainingProps[0]
+        ? remainingProps[0].id
+        : data.settings.activePropertyId;
+
+    await deletePropertyCascadeAtomic({
+      propertyId,
+      unitIds,
+      leaseIds,
+      termsHistoryIds,
+      monthlyChargeIds,
+      paymentIds,
+      orphanTenantIds,
+      nextSettings: {
         ...data.settings,
-        activePropertyId: remainingProps[0].id,
-      });
-    }
+        activePropertyId: nextActiveId,
+      },
+    });
     setSubScreen({ type: 'none' });
     await reloadData();
   };
@@ -944,7 +1124,63 @@ export default function App() {
     }
   };
 
-  if (!data) {
+  const bootLang: Language = publicSettings?.language || 'en';
+  const bootBn: boolean = publicSettings?.banglaNumerals || false;
+
+  // Boot / Fatal Error State (fail-closed)
+  if (bootError || hasOrphanDb) {
+    return (
+      <>
+        <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-5">
+          <div className="w-full max-w-md rounded-2xl border-2 border-[var(--status-unpaid-border)] bg-[var(--bg-surface)] p-6 space-y-5 shadow-sm">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className="w-7 h-7 text-[var(--status-unpaid-text)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="space-y-2">
+                <h1 className="text-2xl font-bold">
+                  {t(bootLang, 'incompleteDbTitle')}
+                </h1>
+                <p className="text-base text-[var(--text-secondary)] leading-relaxed">
+                  {bootError || t(bootLang, 'incompleteDbBody')}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col gap-3">
+              <button
+                type="button"
+                onClick={() => void initializeBoot()}
+                className="w-full min-h-[56px] rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg"
+              >
+                {t(bootLang, 'retryBtn')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmOrphanReset(true)}
+                className="w-full min-h-[56px] rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-bold text-lg"
+              >
+                {t(bootLang, 'eraseAndStartFreshBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+        <ConfirmDialog
+          open={confirmOrphanReset}
+          lang={bootLang}
+          title={t(bootLang, 'resetAppBtn')}
+          message={t(bootLang, 'confirmResetApp')}
+          onCancel={() => setConfirmOrphanReset(false)}
+          onConfirm={() => {
+            setConfirmOrphanReset(false);
+            void handleResetApp();
+          }}
+        />
+      </>
+    );
+  }
+
+  if (!publicSettings) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-6 text-center">
         <div className="space-y-2">
@@ -957,43 +1193,75 @@ export default function App() {
     );
   }
 
-  const lang: Language = data.settings.language;
-  const bn = data.settings.banglaNumerals;
-
-  if (isLocked && data.settings.pinHash) {
+  // Lock Screen (when encryption is configured and DEK is not in memory)
+  if (
+    isLocked &&
+    isEncryptionConfigured(publicSettings) &&
+    publicSettings.pinHash &&
+    publicSettings.encryptionMeta
+  ) {
     return (
       <LockScreen
-        lang={lang}
-        banglaNumerals={bn}
-        pinHash={data.settings.pinHash}
-        initialLockout={data.settings.pinLockout ?? null}
-        biometricEnabled={data.settings.biometricEnabled}
-        biometricCredentialId={data.settings.biometricCredentialId}
-        onPinLockoutChange={(nextLockout) =>
-          handleUpdateSettings({ pinLockout: nextLockout })
-        }
-        onUnlock={async (upgradedPinHash) => {
-          await handleUpdateSettings({
-            pinLockout: null,
-            ...(upgradedPinHash ? { pinHash: upgradedPinHash } : {}),
-          });
-          setIsLocked(false);
-        }}
+        lang={bootLang}
+        banglaNumerals={bootBn}
+        pinHash={publicSettings.pinHash}
+        encryptionMeta={publicSettings.encryptionMeta}
+        initialLockout={publicSettings.pinLockout ?? null}
+        onPinLockoutChange={handleLockoutPersist}
+        onUnlock={handleUnlocked}
+        onResetApp={handleResetApp}
       />
     );
   }
+
+  // Fresh Setup Step 1 (mandatory PIN/passphrase & encryption initialization)
+  if (!isEncryptionConfigured(publicSettings)) {
+    return (
+      <SetupWizard
+        initialLang={bootLang}
+        initialBanglaNumerals={bootBn}
+        encryptionAlreadyInitialized={false}
+        onChangeLanguage={(nextLang, nextBn) =>
+          void handleSetupLanguageChange(nextLang, nextBn)
+        }
+        onEncryptionInitialized={handleEncryptionInitialized}
+        onCompleteSetup={handleCompleteSetup}
+        onImportBackup={handleImportBackupFromSetup}
+        onLoadSample={handleLoadSample}
+      />
+    );
+  }
+
+  // Waiting for unlocked data load
+  if (!data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-6 text-center">
+        <div className="space-y-2">
+          <h1 className="text-2xl font-bold">{t(bootLang, 'appName')}</h1>
+          <p className="text-base text-[var(--text-secondary)]">
+            {t(bootLang, 'pinVerifying')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const lang: Language = data.settings.language;
+  const bn = data.settings.banglaNumerals;
 
   if (!data.settings.setupCompleted || !activeProperty) {
     return (
       <SetupWizard
         initialLang={lang}
         initialBanglaNumerals={bn}
+        encryptionAlreadyInitialized={true}
         onChangeLanguage={(nextLang, nextBn) =>
           void handleUpdateSettings({
             language: nextLang,
             banglaNumerals: nextBn,
           })
         }
+        onEncryptionInitialized={handleEncryptionInitialized}
         onCompleteSetup={handleCompleteSetup}
         onImportBackup={handleImportBackupFromSetup}
         onLoadSample={handleLoadSample}
@@ -1190,11 +1458,13 @@ export default function App() {
         allUnits={data.units}
         snapshots={data.snapshots}
         onUpdateSettings={handleUpdateSettings}
+        onUpdateLockSecret={handleUpdateLockSecret}
+        onLockNow={lockApplication}
         onSwitchProperty={handleSwitchProperty}
         onAddProperty={handleAddProperty}
         onUpdateProperty={handleUpdateProperty}
         onDeleteProperty={handleDeleteProperty}
-        onExportBackup={handleExportBackup}
+        onRequestExportBackup={() => setShowJsonExportModal(true)}
         onImportBackup={handleImportBackup}
         onRestoreSnapshot={handleRestoreSnapshot}
         onLoadSample={handleLoadSample}
@@ -1228,218 +1498,228 @@ export default function App() {
           isMobileKeyboardOpen ? 'pb-6' : 'pb-28'
         }`}
       >
-      {/* Top Header */}
-      <header className="border-b border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="w-11 h-11 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-              <Home className="w-6 h-6" aria-hidden="true" />
+        {/* Top Header */}
+        <header className="border-b border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-11 h-11 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                <Home className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1 max-w-sm">
+                {data.properties.length > 1 ? (
+                  <div className="relative flex items-center">
+                    <select
+                      aria-label={t(lang, 'switchBuildingLabel')}
+                      value={activeProperty.id}
+                      onChange={(e) => void handleSwitchProperty(e.target.value)}
+                      className="w-full min-h-[48px] pl-3 pr-9 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-lg sm:text-xl font-bold appearance-none truncate cursor-pointer"
+                    >
+                      {data.properties.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="w-5 h-5 pointer-events-none absolute right-2.5 text-[var(--text-secondary)]"
+                      aria-hidden="true"
+                    />
+                  </div>
+                ) : (
+                  <h1 className="text-xl sm:text-2xl font-bold truncate">
+                    {activeProperty.name}
+                  </h1>
+                )}
+              </div>
             </div>
-            <div className="min-w-0 flex-1 max-w-sm">
-              {data.properties.length > 1 ? (
-                <div className="relative flex items-center">
-                  <select
-                    aria-label={t(lang, 'switchBuildingLabel')}
-                    value={activeProperty.id}
-                    onChange={(e) => void handleSwitchProperty(e.target.value)}
-                    className="w-full min-h-[48px] pl-3 pr-9 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-lg sm:text-xl font-bold appearance-none truncate cursor-pointer"
+
+            {/* Desktop Navigation */}
+            <nav className="hidden md:flex items-center gap-2">
+              {(
+                [
+                  ['units', t(lang, 'navUnits'), LayoutGrid],
+                  ['monthly', t(lang, 'navMonthly'), CalendarDays],
+                  ['dashboard', t(lang, 'navDashboard'), PieChart],
+                  ['settings', t(lang, 'navSettings'), SettingsIcon],
+                ] as const
+              ).map(([tabKey, label, Icon]) => {
+                const active = activeTab === tabKey && subScreen.type === 'none';
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tabKey);
+                      setSubScreen({ type: 'none' });
+                    }}
+                    className={`min-h-[56px] px-4 rounded-xl font-bold text-lg flex items-center gap-2 whitespace-nowrap ${
+                      active
+                        ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-subtle)] hc-border'
+                    }`}
                   >
-                    {data.properties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown
-                    className="w-5 h-5 pointer-events-none absolute right-2.5 text-[var(--text-secondary)]"
-                    aria-hidden="true"
-                  />
-                </div>
-              ) : (
-                <h1 className="text-xl sm:text-2xl font-bold truncate">
-                  {activeProperty.name}
-                </h1>
-              )}
+                    <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="hidden sm:block shrink-0">
+              <PWAInstallButton lang={lang} />
             </div>
           </div>
+        </header>
 
-          {/* Desktop Navigation */}
-          <nav className="hidden md:flex items-center gap-2">
-            {(
-              [
-                ['units', t(lang, 'navUnits'), LayoutGrid],
-                ['monthly', t(lang, 'navMonthly'), CalendarDays],
-                ['dashboard', t(lang, 'navDashboard'), PieChart],
-                ['settings', t(lang, 'navSettings'), SettingsIcon],
-              ] as const
-            ).map(([tabKey, label, Icon]) => {
-              const active = activeTab === tabKey && subScreen.type === 'none';
-              return (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tabKey);
-                    setSubScreen({ type: 'none' });
-                  }}
-                  className={`min-h-[56px] px-4 rounded-xl font-bold text-lg flex items-center gap-2 whitespace-nowrap ${
-                    active
-                      ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
-                      : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-subtle)] hc-border'
-                  }`}
-                >
-                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+        {/* Main Content */}
+        <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-5">
+          {!isOnline && (
+            <div className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] px-4 py-3 font-bold text-base flex items-center gap-2">
+              <WifiOff className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'offlineNote')}</span>
+            </div>
+          )}
+
+          {/* Weekly Backup Reminder Banner */}
+          {showWeeklyBackupReminder && (
+            <div className="rounded-2xl border-2 border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-4 sm:p-5 space-y-3">
+              <h2 className="text-xl font-bold">
+                {t(lang, 'weeklyBackupReminderTitle')}
+              </h2>
+              <p className="text-base font-semibold">
+                {t(lang, 'weeklyBackupReminderBody')}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowJsonExportModal(true)}
+                className="w-full sm:w-auto min-h-[58px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2"
+              >
+                <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>{t(lang, 'saveBackupFileBtn')}</span>
+              </button>
+            </div>
+          )}
+
+          {renderMainContent()}
+        </main>
+
+        {/* Undo Toast */}
+        {undoToast && (
+          <div className="fixed bottom-24 md:bottom-6 left-4 right-4 z-40 max-w-lg mx-auto rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--toast-bg)] text-[var(--toast-text)] p-4 shadow-xl flex flex-wrap items-center justify-between gap-3">
+            <span className="text-lg font-semibold">{undoToast.message}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = undoToast.restore;
+                  setUndoToast(null);
+                  void fn();
+                }}
+                className="min-h-[48px] px-4 rounded-xl bg-[var(--toast-btn-bg)] text-[var(--toast-btn-text)] font-bold text-base flex items-center gap-1.5"
+              >
+                <Undo2 className="w-4 h-4" aria-hidden="true" />
+                <span>{t(lang, 'undo')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUndoToast(null)}
+                className="min-h-[48px] px-3 rounded-xl border border-current/30 font-bold text-base"
+              >
+                {t(lang, 'close')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Bottom Navigation */}
+        {!isMobileKeyboardOpen && (
+          <nav
+            aria-label="Primary navigation"
+            className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] px-2 py-1.5"
+          >
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  ['units', t(lang, 'navUnits'), LayoutGrid],
+                  ['monthly', t(lang, 'navMonthly'), CalendarDays],
+                  ['dashboard', t(lang, 'navDashboard'), PieChart],
+                  ['settings', t(lang, 'navSettings'), SettingsIcon],
+                ] as const
+              ).map(([tabKey, label, Icon]) => {
+                const active = activeTab === tabKey && subScreen.type === 'none';
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tabKey);
+                      setSubScreen({ type: 'none' });
+                    }}
+                    className={`min-h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 px-0.5 font-bold text-[12px] sm:text-sm leading-tight ${
+                      active
+                        ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    <span className="max-w-full text-center">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </nav>
-
-          <div className="hidden sm:block shrink-0">
-            <PWAInstallButton lang={lang} />
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-5">
-        {!isOnline && (
-          <div className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] px-4 py-3 font-bold text-base flex items-center gap-2">
-            <WifiOff className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>{t(lang, 'offlineNote')}</span>
-          </div>
         )}
+      </div>
 
-        {/* Weekly Backup Reminder Banner */}
-        {showWeeklyBackupReminder && (
-          <div className="rounded-2xl border-2 border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-4 sm:p-5 space-y-3">
-            <h2 className="text-xl font-bold">
-              {t(lang, 'weeklyBackupReminderTitle')}
-            </h2>
-            <p className="text-base font-semibold">
-              {t(lang, 'weeklyBackupReminderBody')}
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleExportBackup()}
-              className="w-full sm:w-auto min-h-[58px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2"
-            >
-              <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span>{t(lang, 'saveBackupFileBtn')}</span>
-            </button>
-          </div>
-        )}
-
-        {renderMainContent()}
-      </main>
-
-      {/* Undo Toast */}
-      {undoToast && (
-        <div className="fixed bottom-24 md:bottom-6 left-4 right-4 z-40 max-w-lg mx-auto rounded-2xl border-2 border-[var(--border-subtle)] bg-[var(--toast-bg)] text-[var(--toast-text)] p-4 shadow-xl flex flex-wrap items-center justify-between gap-3">
-          <span className="text-lg font-semibold">{undoToast.message}</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const fn = undoToast.restore;
-                setUndoToast(null);
-                void fn();
-              }}
-              className="min-h-[48px] px-4 rounded-xl bg-[var(--toast-btn-bg)] text-[var(--toast-btn-text)] font-bold text-base flex items-center gap-1.5"
-            >
-              <Undo2 className="w-4 h-4" aria-hidden="true" />
-              <span>{t(lang, 'undo')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setUndoToast(null)}
-              className="min-h-[48px] px-3 rounded-xl border border-current/30 font-bold text-base"
-            >
-              {t(lang, 'close')}
-            </button>
-          </div>
-        </div>
+      {pastTenantsUnit && (
+        <PastTenantsModal
+          lang={lang}
+          banglaNumerals={bn}
+          unit={pastTenantsUnit}
+          closedLeases={data.leases.filter(
+            (l) => l.unitId === pastTenantsUnit.id && l.status === 'closed'
+          )}
+          tenantsById={tenantsById}
+          payments={data.payments}
+          photosById={photosById}
+          onClose={() => setActivePastTenantsUnitId(null)}
+        />
       )}
 
-      {/* Mobile Bottom Navigation (hidden while on-screen keyboard is open) */}
-      {!isMobileKeyboardOpen && (
-        <nav
-          aria-label="Primary navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] px-2 py-1.5"
-        >
-          <div className="grid grid-cols-4 gap-1.5">
-            {(
-              [
-                ['units', t(lang, 'navUnits'), LayoutGrid],
-                ['monthly', t(lang, 'navMonthly'), CalendarDays],
-                ['dashboard', t(lang, 'navDashboard'), PieChart],
-                ['settings', t(lang, 'navSettings'), SettingsIcon],
-              ] as const
-            ).map(([tabKey, label, Icon]) => {
-              const active = activeTab === tabKey && subScreen.type === 'none';
-              return (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tabKey);
-                    setSubScreen({ type: 'none' });
-                  }}
-                  className={`min-h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 px-0.5 font-bold text-[12px] sm:text-sm leading-tight ${
-                    active
-                      ? 'bg-[var(--accent-primary)] text-[var(--accent-text)]'
-                      : 'text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  <span className="max-w-full text-center">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+      {activeReceipt && (
+        <ReceiptPreviewModal
+          lang={lang}
+          banglaNumerals={bn}
+          property={activeProperty}
+          ledger={activeReceipt.ledger}
+          payment={activeReceipt.payment}
+          onClose={() => setActiveReceipt(null)}
+        />
       )}
-    </div>
 
-    {pastTenantsUnit && (
-      <PastTenantsModal
-        lang={lang}
-        banglaNumerals={bn}
-        unit={pastTenantsUnit}
-        closedLeases={data.leases.filter(
-          (l) => l.unitId === pastTenantsUnit.id && l.status === 'closed'
-        )}
-        tenantsById={tenantsById}
-        payments={data.payments}
-        photosById={photosById}
-        onClose={() => setActivePastTenantsUnitId(null)}
-      />
-    )}
+      {activeReportModal && (
+        <ReportPrintModal
+          lang={lang}
+          banglaNumerals={bn}
+          mode={activeReportModal}
+          property={activeProperty}
+          month={selectedMonth}
+          year={selectedMonth.slice(0, 4)}
+          monthlyLedgers={selectedMonthLedgers}
+          yearlyData={reportYearlyData}
+          onClose={() => setActiveReportModal(null)}
+        />
+      )}
 
-    {activeReceipt && (
-      <ReceiptPreviewModal
+      <BackupCryptoModal
+        open={showJsonExportModal}
+        mode="export"
+        target="json"
         lang={lang}
-        banglaNumerals={bn}
-        property={activeProperty}
-        ledger={activeReceipt.ledger}
-        payment={activeReceipt.payment}
-        onClose={() => setActiveReceipt(null)}
+        onCancel={() => setShowJsonExportModal(false)}
+        onConfirmEncrypt={handleExportEncryptedJson}
+        onConfirmUnencryptedJson={handleExportUnencryptedJson}
       />
-    )}
-
-    {activeReportModal && (
-      <ReportPrintModal
-        lang={lang}
-        banglaNumerals={bn}
-        mode={activeReportModal}
-        property={activeProperty}
-        month={selectedMonth}
-        year={selectedMonth.slice(0, 4)}
-        monthlyLedgers={selectedMonthLedgers}
-        yearlyData={reportYearlyData}
-        onClose={() => setActiveReportModal(null)}
-      />
-    )}
     </>
   );
 }

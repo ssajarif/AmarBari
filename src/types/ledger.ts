@@ -91,31 +91,81 @@ export interface PhotoAsset {
   createdAt: string;
 }
 
+export type LockSecretKind = 'pin4' | 'passphrase';
+
 export interface PinLockoutState {
   failedAttempts: number;
   lockedUntilMs: number | null;
   lastFailedAtMs: number | null;
 }
 
-export interface AppSettings {
+export interface EncryptionMetadata {
+  version: 1;
+  cipher: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  kdfSalt: string; // Independent 16-byte random salt (distinct from pinHash salt)
+  wrappedDek: string; // AES-256-GCM wrapped 256-bit random DEK
+  dekIv: string; // 96-bit random IV used to wrap DEK
+  secretKind: LockSecretKind;
+}
+
+export interface EncryptedRecordEnvelope {
+  id: string;
+  encVersion: 1;
+  alg: 'AES-256-GCM';
+  iv: string; // Fresh 96-bit random IV per write
+  ciphertext: string; // Base64URL AES-GCM ciphertext + auth tag
+}
+
+export interface EncryptedBackupEnvelope {
+  format: 'amar-bari-encrypted-backup';
+  backupEncVersion: 1;
+  cipher: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  salt: string;
+  iv: string;
+  exportedAt: string;
+  ciphertext: string;
+}
+
+/**
+ * Strictly minimal non-sensitive metadata stored in plaintext IndexedDB `settings`
+ * so the lock screen / onboarding UI can render in the user's language/theme and
+ * enforce brute-force lockout & KEK-unwrapping before any protected data is read.
+ * No tenant IDs, property IDs, property names, timestamps, or financial data live here.
+ */
+export interface PublicAppSettings {
   id: 'app_settings';
-  setupCompleted: boolean;
   language: Language;
   banglaNumerals: boolean;
   themeMode: ThemeMode;
   highContrast: boolean;
+  autoLockMinutes: number; // 0 = immediate when backgrounded, 1, 5, 15, -1 = never
+  pinHash: string | null;
+  pinLockout: PinLockoutState | null;
+  encryptionMeta: EncryptionMetadata | null;
+}
+
+/**
+ * Protected preferences encrypted inside the `protectedMeta` object store.
+ */
+export interface ProtectedAppMeta {
+  id: 'protected_profile';
+  setupCompleted: boolean;
   gridColumns: GridColumns;
   activePropertyId: string | null;
-  pinHash: string | null;
-  pinLockout?: PinLockoutState | null;
-  biometricEnabled: boolean;
-  biometricCredentialId: string | null;
-  autoLockMinutes: number; // 0 = immediate when backgrounded, 1, 5, 15, -1 = never
   lastExportAt: string | null;
   lastDriveBackupAt: string | null;
   lastDailySnapshotDate: string | null; // YYYY-MM-DD
   firstDataCreatedAt: string | null;
 }
+
+/**
+ * Runtime unlocked application settings (merged in JS memory only after unlock).
+ */
+export type AppSettings = PublicAppSettings & Omit<ProtectedAppMeta, 'id'>;
 
 export interface FullBackupPayload {
   version: number;
@@ -128,7 +178,18 @@ export interface FullBackupPayload {
   monthlyCharges: MonthlyCharge[];
   payments: Payment[];
   photos?: PhotoAsset[];
-  settings: Partial<AppSettings>;
+  settings: Partial<
+    Pick<
+      AppSettings,
+      | 'language'
+      | 'banglaNumerals'
+      | 'themeMode'
+      | 'highContrast'
+      | 'gridColumns'
+      | 'activePropertyId'
+      | 'setupCompleted'
+    >
+  >;
 }
 
 export interface DataSnapshot {

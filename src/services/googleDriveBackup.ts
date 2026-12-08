@@ -7,7 +7,11 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { FullBackupPayload } from '../types/ledger';
+import type {
+  EncryptedBackupEnvelope,
+  FullBackupPayload,
+} from '../types/ledger';
+import { isEncryptedBackupEnvelope } from '../utils/security';
 
 export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.appdata',
@@ -205,8 +209,11 @@ export async function listDriveBackups(
 
 export async function uploadDriveBackup(
   accessToken: string,
-  payload: FullBackupPayload
+  envelope: EncryptedBackupEnvelope
 ): Promise<DriveBackupFileItem> {
+  if (!isEncryptedBackupEnvelope(envelope)) {
+    throw new Error('Google Drive backups must be encrypted before upload.');
+  }
   const now = new Date();
   const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
     2,
@@ -214,7 +221,7 @@ export async function uploadDriveBackup(
   )}-${String(now.getDate()).padStart(2, '0')}-${String(
     now.getHours()
   ).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-  const fileName = `amar-bari-backup-${stamp}.json`;
+  const fileName = `amar-bari-encrypted-backup-${stamp}.json`;
 
   const metadata = {
     name: fileName,
@@ -232,7 +239,7 @@ export async function uploadDriveBackup(
     `${JSON.stringify(metadata)}\r\n` +
     `--${boundary}\r\n` +
     `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-    `${JSON.stringify(payload)}\r\n` +
+    `${JSON.stringify(envelope)}\r\n` +
     `--${boundary}--`;
 
   const res = await fetch(
@@ -253,7 +260,7 @@ export async function uploadDriveBackup(
 export async function downloadDriveBackup(
   accessToken: string,
   fileId: string
-): Promise<FullBackupPayload> {
+): Promise<EncryptedBackupEnvelope | FullBackupPayload> {
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
       fileId
@@ -265,16 +272,20 @@ export async function downloadDriveBackup(
     }
   );
   await throwIfDriveError(res);
-  const parsed = (await res.json()) as FullBackupPayload;
+  const parsed = (await res.json()) as unknown;
+  if (isEncryptedBackupEnvelope(parsed)) {
+    return parsed;
+  }
+  const plain = parsed as FullBackupPayload;
   if (
-    !parsed ||
-    !Array.isArray(parsed.properties) ||
-    parsed.properties.length === 0 ||
-    !Array.isArray(parsed.units)
+    !plain ||
+    !Array.isArray(plain.properties) ||
+    plain.properties.length === 0 ||
+    !Array.isArray(plain.units)
   ) {
     throw new Error('Invalid backup payload');
   }
-  return parsed;
+  return plain;
 }
 
 export async function deleteDriveBackup(

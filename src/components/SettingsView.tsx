@@ -1,11 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Check,
   Download,
   Edit3,
-  Fingerprint,
+  Eye,
+  EyeOff,
   History,
+  KeyRound,
   Lock,
   Moon,
   Plus,
@@ -18,7 +21,9 @@ import {
 import type {
   AppSettings,
   DataSnapshot,
+  EncryptedBackupEnvelope,
   FullBackupPayload,
+  LockSecretKind,
   Property,
   ThemeMode,
   Unit,
@@ -29,11 +34,11 @@ import {
   t,
 } from '../i18n/translations';
 import {
-  clearPinLockoutState,
-  hashPin,
-  isBiometricAvailable,
-  registerBiometricCredential,
+  isEncryptedBackupEnvelope,
+  isValidPassphrase,
+  isValidPin4,
 } from '../utils/security';
+import { BackupCryptoModal } from './BackupCryptoModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -44,6 +49,12 @@ interface SettingsViewProps {
   allUnits: Unit[];
   snapshots: DataSnapshot[];
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  onUpdateLockSecret: (params: {
+    currentSecret: string;
+    newSecret: string;
+    newKind: LockSecretKind;
+  }) => Promise<void>;
+  onLockNow: () => void;
   onSwitchProperty: (propertyId: string) => Promise<void>;
   onAddProperty: (payload: {
     name: string;
@@ -52,7 +63,7 @@ interface SettingsViewProps {
   }) => Promise<void>;
   onUpdateProperty: (property: Property) => Promise<void>;
   onDeleteProperty: (propertyId: string) => Promise<void>;
-  onExportBackup: () => Promise<void>;
+  onRequestExportBackup: () => void;
   onImportBackup: (payload: FullBackupPayload) => Promise<void>;
   onRestoreSnapshot: (snapshot: DataSnapshot) => Promise<void>;
   onLoadSample: () => Promise<void>;
@@ -65,11 +76,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   allUnits,
   snapshots,
   onUpdateSettings,
+  onUpdateLockSecret,
+  onLockNow,
   onSwitchProperty,
   onAddProperty,
   onUpdateProperty,
   onDeleteProperty,
-  onExportBackup,
+  onRequestExportBackup,
   onImportBackup,
   onRestoreSnapshot,
   onLoadSample,
@@ -77,12 +90,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const lang = settings.language;
   const bn = settings.banglaNumerals;
+  const currentKind: LockSecretKind =
+    settings.encryptionMeta?.secretKind || 'pin4';
 
-  const [bioSupported, setBioSupported] = useState(false);
   const [showPinForm, setShowPinForm] = useState(false);
-  const [pin1, setPin1] = useState('');
-  const [pin2, setPin2] = useState('');
+  const [currentSecret, setCurrentSecret] = useState('');
+  const [newKind, setNewKind] = useState<LockSecretKind>(currentKind);
+  const [secret1, setSecret1] = useState('');
+  const [secret2, setSecret2] = useState('');
+  const [showSecrets, setShowSecrets] = useState(false);
   const [pinMsg, setPinMsg] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [savingSecret, setSavingSecret] = useState(false);
 
   // Multi-building management state
   const [showAddBuilding, setShowAddBuilding] = useState(false);
@@ -96,6 +115,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     useState<Property | null>(null);
 
   const [statusBanner, setStatusBanner] = useState('');
+  const [pendingEncryptedImport, setPendingEncryptedImport] =
+    useState<EncryptedBackupEnvelope | null>(null);
   const [pendingImport, setPendingImport] = useState<FullBackupPayload | null>(
     null
   );
@@ -107,54 +128,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    void isBiometricAvailable().then(setBioSupported);
-  }, []);
-
-  const handleSavePin = async (e: React.FormEvent) => {
+  const handleSaveSecret = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^\d{4}$/.test(pin1) || pin1 !== pin2) {
-      setPinMsg(t(lang, 'pinMismatch'));
+    setPinError('');
+    setPinMsg('');
+
+    if (!currentSecret.trim()) {
+      setPinError(t(lang, 'requiredField'));
       return;
     }
+
+    if (newKind === 'pin4') {
+      if (!isValidPin4(secret1)) {
+        setPinError(t(lang, 'invalidPin4Msg'));
+        return;
+      }
+    } else {
+      if (!isValidPassphrase(secret1)) {
+        setPinError(t(lang, 'invalidPassphraseMsg'));
+        return;
+      }
+    }
+
+    if (secret1 !== secret2) {
+      setPinError(t(lang, 'pinMismatch'));
+      return;
+    }
+
+    setSavingSecret(true);
     try {
-      const hashed = await hashPin(pin1);
-      clearPinLockoutState();
-      await onUpdateSettings({ pinHash: hashed, pinLockout: null });
-      setPin1('');
-      setPin2('');
+      await onUpdateLockSecret({
+        currentSecret,
+        newSecret: secret1,
+        newKind,
+      });
+      setCurrentSecret('');
+      setSecret1('');
+      setSecret2('');
+      setShowSecrets(false);
       setShowPinForm(false);
       setPinMsg(t(lang, 'pinSaved'));
-    } catch {
-      setPinMsg(t(lang, 'pinCryptoUnsupported'));
-    }
-  };
-
-  const handleRemovePin = async () => {
-    clearPinLockoutState();
-    await onUpdateSettings({
-      pinHash: null,
-      pinLockout: null,
-      biometricEnabled: false,
-      biometricCredentialId: null,
-    });
-    setPinMsg('');
-  };
-
-  const handleToggleFingerprint = async () => {
-    if (settings.biometricEnabled) {
-      await onUpdateSettings({
-        biometricEnabled: false,
-        biometricCredentialId: null,
-      });
-      return;
-    }
-    const credId = await registerBiometricCredential();
-    if (credId) {
-      await onUpdateSettings({
-        biometricEnabled: true,
-        biometricCredentialId: credId,
-      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('incorrect')) {
+        setPinError(t(lang, 'currentSecretWrong'));
+      } else {
+        setPinError(t(lang, 'pinCryptoUnsupported'));
+      }
+    } finally {
+      setSavingSecret(false);
     }
   };
 
@@ -164,16 +186,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as FullBackupPayload;
+      const parsed = JSON.parse(text) as unknown;
+      if (isEncryptedBackupEnvelope(parsed)) {
+        setPendingEncryptedImport(parsed);
+        return;
+      }
+      const plain = parsed as FullBackupPayload;
       if (
-        !parsed ||
-        !Array.isArray(parsed.properties) ||
-        !Array.isArray(parsed.units)
+        !plain ||
+        !Array.isArray(plain.properties) ||
+        !Array.isArray(plain.units)
       ) {
         setStatusBanner(t(lang, 'invalidBackupFile'));
         return;
       }
-      setPendingImport(parsed);
+      setPendingImport(plain);
     } catch {
       setStatusBanner(t(lang, 'invalidBackupFile'));
     }
@@ -540,21 +567,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* App Lock & Security */}
+      {/* App Lock & Encryption */}
       <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-5">
         <div className="flex items-center gap-3">
           <Lock className="w-6 h-6 text-[var(--accent-primary)]" aria-hidden="true" />
           <h2 className="text-2xl font-bold">{t(lang, 'securitySection')}</h2>
         </div>
 
-        <p className="text-lg font-bold">
-          {settings.pinHash
-            ? t(lang, 'pinLockStatusOn')
-            : t(lang, 'pinLockStatusOff')}
-        </p>
+        <div className="p-3.5 rounded-xl border border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)] space-y-1">
+          <p className="text-lg font-bold flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'pinLockStatusOn')}</span>
+          </p>
+          <p className="text-base font-semibold">
+            {t(lang, 'lockModeCurrentLabel')}:{' '}
+            {currentKind === 'passphrase'
+              ? t(lang, 'lockTypePassphraseLabel')
+              : t(lang, 'lockTypePin4Label')}
+          </p>
+        </div>
 
         {pinMsg && (
-          <p className="text-lg font-semibold text-[var(--accent-primary)]">
+          <p className="text-lg font-semibold text-[var(--status-paid-text)]">
             {pinMsg}
           </p>
         )}
@@ -562,66 +596,178 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
+            onClick={onLockNow}
+            className="min-h-[56px] px-5 rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--bg-subtle)] text-[var(--accent-primary)] font-bold text-lg flex items-center gap-2"
+          >
+            <Lock className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'lockAppNowBtn')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setShowPinForm(!showPinForm);
+              setNewKind(currentKind);
               setPinMsg('');
+              setPinError('');
+              setCurrentSecret('');
+              setSecret1('');
+              setSecret2('');
             }}
             className="min-h-[56px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg"
           >
-            {settings.pinHash ? t(lang, 'changePinBtn') : t(lang, 'setPinBtn')}
+            {t(lang, 'changePinBtn')}
           </button>
-
-          {settings.pinHash && (
-            <button
-              type="button"
-              onClick={() => void handleRemovePin()}
-              className="min-h-[56px] px-5 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-bold text-lg"
-            >
-              {t(lang, 'removePinBtn')}
-            </button>
-          )}
         </div>
 
         {showPinForm && (
           <form
-            onSubmit={(e) => void handleSavePin(e)}
+            onSubmit={(e) => void handleSaveSecret(e)}
             className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] space-y-4"
           >
+            {pinError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3 font-semibold text-base"
+              >
+                {pinError}
+              </div>
+            )}
+
             <div>
               <label className="block text-base font-bold mb-1">
-                {t(lang, 'enterNewPin')}
+                {t(lang, 'currentSecretLabel')} *
               </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
-                required
-                value={pin1}
-                onChange={(e) =>
-                  setPin1(e.target.value.replace(/\D/g, '').slice(0, 4))
-                }
-                className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-2xl font-bold tracking-widest tabular-nums"
-              />
+              <div className="flex gap-2">
+                <input
+                  type={showSecrets ? 'text' : 'password'}
+                  required
+                  value={currentSecret}
+                  onChange={(e) => setCurrentSecret(e.target.value)}
+                  className="flex-1 min-w-0 min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-lg"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecrets((v) => !v)}
+                  aria-label={
+                    showSecrets ? t(lang, 'hideSecret') : t(lang, 'showSecret')
+                  }
+                  className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base flex items-center shrink-0"
+                >
+                  {showSecrets ? (
+                    <EyeOff className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-5 h-5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setNewKind('pin4');
+                  setSecret1('');
+                  setSecret2('');
+                }}
+                className={`min-h-[56px] px-4 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                  newKind === 'pin4'
+                    ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                }`}
+              >
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t(lang, 'lockTypePin4Label')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewKind('passphrase');
+                  setSecret1('');
+                  setSecret2('');
+                }}
+                className={`min-h-[56px] px-4 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                  newKind === 'passphrase'
+                    ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                }`}
+              >
+                <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t(lang, 'lockTypePassphraseLabel')}</span>
+              </button>
+            </div>
+
+            {newKind === 'pin4' && (
+              <div className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3 text-sm font-semibold flex items-start gap-2 leading-relaxed">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{t(lang, 'pin4RiskNotice')}</span>
+              </div>
+            )}
+
             <div>
               <label className="block text-base font-bold mb-1">
-                {t(lang, 'confirmNewPin')}
+                {newKind === 'pin4'
+                  ? t(lang, 'pinPlaceholder')
+                  : t(lang, 'passphrasePlaceholder')}{' '}
+                *
               </label>
               <input
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
+                type={showSecrets ? 'text' : 'password'}
+                inputMode={newKind === 'pin4' ? 'numeric' : 'text'}
+                maxLength={newKind === 'pin4' ? 4 : 128}
                 required
-                value={pin2}
+                value={secret1}
                 onChange={(e) =>
-                  setPin2(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  setSecret1(
+                    newKind === 'pin4'
+                      ? e.target.value.replace(/\D/g, '').slice(0, 4)
+                      : e.target.value
+                  )
                 }
-                className="w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-2xl font-bold tracking-widest tabular-nums"
+                className={`w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
+                  newKind === 'pin4'
+                    ? 'text-2xl font-bold tracking-widest tabular-nums'
+                    : 'text-lg'
+                }`}
+                autoComplete="new-password"
               />
             </div>
+
+            <div>
+              <label className="block text-base font-bold mb-1">
+                {newKind === 'pin4'
+                  ? t(lang, 'confirmPinPlaceholder')
+                  : t(lang, 'confirmPassphrasePlaceholder')}{' '}
+                *
+              </label>
+              <input
+                type={showSecrets ? 'text' : 'password'}
+                inputMode={newKind === 'pin4' ? 'numeric' : 'text'}
+                maxLength={newKind === 'pin4' ? 4 : 128}
+                required
+                value={secret2}
+                onChange={(e) =>
+                  setSecret2(
+                    newKind === 'pin4'
+                      ? e.target.value.replace(/\D/g, '').slice(0, 4)
+                      : e.target.value
+                  )
+                }
+                className={`w-full min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
+                  newKind === 'pin4'
+                    ? 'text-2xl font-bold tracking-widest tabular-nums'
+                    : 'text-lg'
+                }`}
+                autoComplete="new-password"
+              />
+            </div>
+
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
+                disabled={savingSecret}
                 onClick={() => setShowPinForm(false)}
                 className="min-h-[56px] px-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-lg"
               >
@@ -629,7 +775,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[56px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg"
+                disabled={savingSecret}
+                className="min-h-[56px] px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg disabled:opacity-60"
               >
                 {t(lang, 'save')}
               </button>
@@ -637,58 +784,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         )}
 
-        {settings.pinHash && (
-          <div className="space-y-4 pt-3 border-t border-[var(--border-subtle)]">
-            {bioSupported ? (
-              <button
-                type="button"
-                onClick={() => void handleToggleFingerprint()}
-                className="w-full min-h-[56px] px-5 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-lg flex items-center justify-center gap-2.5"
-              >
-                <Fingerprint className="w-6 h-6 shrink-0" aria-hidden="true" />
-                <span>
-                  {settings.biometricEnabled
-                    ? t(lang, 'fingerprintDisableBtn')
-                    : t(lang, 'fingerprintRegisterBtn')}
-                </span>
-              </button>
-            ) : (
-              <p className="text-base text-[var(--text-secondary)]">
-                {t(lang, 'fingerprintStatusUnsupported')}
-              </p>
-            )}
+        <div className="space-y-4 pt-3 border-t border-[var(--border-subtle)]">
+          <p className="text-base text-[var(--text-secondary)]">
+            {t(lang, 'fingerprintStatusUnsupported')}
+          </p>
 
-            <div>
-              <label className="block text-lg font-bold mb-2">
-                {t(lang, 'autoLockLabel')}
-              </label>
-              <select
-                value={settings.autoLockMinutes}
-                onChange={(e) =>
-                  void onUpdateSettings({
-                    autoLockMinutes: Number(e.target.value),
-                  })
-                }
-                className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg font-bold"
-              >
-                <option value={0}>{t(lang, 'autoLockImmediate')}</option>
-                <option value={1}>{t(lang, 'autoLock1Min')}</option>
-                <option value={5}>{t(lang, 'autoLock5Min')}</option>
-                <option value={15}>{t(lang, 'autoLock15Min')}</option>
-                <option value={-1}>{t(lang, 'autoLockNever')}</option>
-              </select>
-            </div>
+          <div>
+            <label className="block text-lg font-bold mb-2">
+              {t(lang, 'autoLockLabel')}
+            </label>
+            <select
+              value={settings.autoLockMinutes}
+              onChange={(e) =>
+                void onUpdateSettings({
+                  autoLockMinutes: Number(e.target.value),
+                })
+              }
+              className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg font-bold"
+            >
+              <option value={0}>{t(lang, 'autoLockImmediate')}</option>
+              <option value={1}>{t(lang, 'autoLock1Min')}</option>
+              <option value={5}>{t(lang, 'autoLock5Min')}</option>
+              <option value={15}>{t(lang, 'autoLock15Min')}</option>
+              <option value={-1}>{t(lang, 'autoLockNever')}</option>
+            </select>
           </div>
-        )}
+        </div>
 
-        {/* Privacy Promise */}
+        {/* Recovery Guidance */}
         <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-1">
+          <h3 className="text-lg font-bold flex items-center gap-2">
+            <KeyRound className="w-5 h-5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>{t(lang, 'pinRecoveryTitle')}</span>
+          </h3>
+          <p className="text-base text-[var(--text-secondary)] leading-relaxed">
+            {t(lang, 'pinRecoveryBody')}
+          </p>
+        </div>
+
+        {/* Privacy Promise + XSS Security Boundary */}
+        <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-2">
           <h3 className="text-lg font-bold flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-[var(--accent-primary)]" aria-hidden="true" />
             <span>{t(lang, 'privacyTitle')}</span>
           </h3>
           <p className="text-base text-[var(--text-secondary)] leading-relaxed">
             {t(lang, 'privacyBody')}
+          </p>
+          <p className="text-sm text-[var(--text-secondary)] leading-relaxed font-semibold">
+            {t(lang, 'privacyXssLimitation')}
           </p>
         </div>
       </div>
@@ -711,11 +855,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            onClick={() => {
-              void onExportBackup().then(() =>
-                setStatusBanner(t(lang, 'backupSavedSuccess'))
-              );
-            }}
+            onClick={onRequestExportBackup}
             className="flex-1 min-h-[58px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2"
           >
             <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -901,6 +1041,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               setStatusBanner(t(lang, 'buildingDeletedSuccess'))
             );
           }
+        }}
+      />
+
+      <BackupCryptoModal
+        open={!!pendingEncryptedImport}
+        mode="decrypt"
+        envelope={pendingEncryptedImport}
+        lang={lang}
+        onCancel={() => setPendingEncryptedImport(null)}
+        onDecrypted={async (decrypted) => {
+          setPendingEncryptedImport(null);
+          setPendingImport(decrypted);
         }}
       />
     </div>

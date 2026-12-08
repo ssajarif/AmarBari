@@ -1,46 +1,52 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Fingerprint, Lock, Delete } from 'lucide-react';
-import type { Language, PinLockoutState } from '../types/ledger';
+import { Delete, Eye, EyeOff, Lock } from 'lucide-react';
+import type {
+  EncryptionMetadata,
+  Language,
+  PinLockoutState,
+} from '../types/ledger';
 import { formatNumber, t } from '../i18n/translations';
 import {
   clearPinLockoutState,
   computeNextLockoutState,
   getRemainingCooldownSeconds,
-  isValidPin,
+  isValidPin4,
   loadPinLockoutState,
   LOCKOUT_TRIGGER_ATTEMPTS,
   savePinLockoutState,
-  verifyBiometricCredential,
-  verifyPinCredential,
+  unlockEncryptionWithSecret,
 } from '../utils/security';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface LockScreenProps {
   lang: Language;
   banglaNumerals: boolean;
   pinHash: string;
+  encryptionMeta: EncryptionMetadata;
   initialLockout?: PinLockoutState | null;
-  biometricEnabled: boolean;
-  biometricCredentialId: string | null;
   onPinLockoutChange?: (next: PinLockoutState) => Promise<void> | void;
-  onUnlock: (upgradedPinHash?: string) => Promise<void> | void;
+  onUnlock: () => Promise<void> | void;
+  onResetApp?: () => Promise<void> | void;
 }
 
 export const LockScreen: React.FC<LockScreenProps> = ({
   lang,
   banglaNumerals,
   pinHash,
+  encryptionMeta,
   initialLockout,
-  biometricEnabled,
-  biometricCredentialId,
   onPinLockoutChange,
   onUnlock,
+  onResetApp,
 }) => {
+  const secretKind = encryptionMeta.secretKind;
   const [entered, setEntered] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [errorKind, setErrorKind] = useState<'none' | 'wrong' | 'malformed'>(
     'none'
   );
   const [isVerifying, setIsVerifying] = useState(false);
-  const [checkingBio, setCheckingBio] = useState(false);
+  const [confirmForgotReset, setConfirmForgotReset] = useState(false);
   const [lockoutState, setLockoutState] = useState<PinLockoutState>(() =>
     loadPinLockoutState(initialLockout)
   );
@@ -58,9 +64,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const remainingSeconds = getRemainingCooldownSeconds(lockoutState, nowMs);
   const isCoolingDown = remainingSeconds > 0;
-  const isKeypadDisabled = isVerifying || isCoolingDown;
+  const isInputDisabled = isVerifying || isCoolingDown;
 
-  // Tick countdown every second while progressive delay / lockout is active
+  // Tick countdown every 250ms while progressive delay / lockout is active
   useEffect(() => {
     if (!lockoutState.lockedUntilMs || lockoutState.lockedUntilMs <= Date.now()) {
       return;
@@ -79,9 +85,63 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     return () => window.clearInterval(interval);
   }, [lockoutState.lockedUntilMs]);
 
+  const verifySecret = async (candidate: string) => {
+    if (verifyingRef.current) return;
+    const preCheckNow = Date.now();
+    const persistedBeforeVerify = loadPinLockoutState(lockoutState, preCheckNow);
+    if (getRemainingCooldownSeconds(persistedBeforeVerify, preCheckNow) > 0) {
+      setLockoutState(persistedBeforeVerify);
+      setNowMs(preCheckNow);
+      if (secretKind === 'pin4') setEntered('');
+      return;
+    }
+
+    verifyingRef.current = true;
+    setIsVerifying(true);
+    try {
+      const result = await unlockEncryptionWithSecret(
+        candidate,
+        pinHash,
+        encryptionMeta
+      );
+      if (result.valid) {
+        clearPinLockoutState();
+        setEntered('');
+        setErrorKind('none');
+        await onUnlock();
+        return;
+      }
+
+      const currentNow = Date.now();
+      const latestPersisted = loadPinLockoutState(lockoutState, currentNow);
+      const nextLockout = computeNextLockoutState(latestPersisted, currentNow);
+      savePinLockoutState(nextLockout);
+      setLockoutState(nextLockout);
+      setNowMs(currentNow);
+      void onPinLockoutChange?.(nextLockout);
+
+      setErrorKind(result.malformed ? 'malformed' : 'wrong');
+      if (secretKind === 'pin4') {
+        window.setTimeout(() => {
+          setEntered('');
+        }, 450);
+      }
+    } catch {
+      setErrorKind('malformed');
+      if (secretKind === 'pin4') {
+        window.setTimeout(() => {
+          setEntered('');
+        }, 450);
+      }
+    } finally {
+      verifyingRef.current = false;
+      setIsVerifying(false);
+    }
+  };
+
   const handleDigit = async (digit: string) => {
     if (!/^\d$/.test(digit)) return;
-    if (verifyingRef.current || isKeypadDisabled || entered.length >= 4) {
+    if (verifyingRef.current || isInputDisabled || entered.length >= 4) {
       return;
     }
 
@@ -90,82 +150,20 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     setErrorKind('none');
 
     if (next.length === 4) {
-      if (!isValidPin(next)) {
+      if (!isValidPin4(next)) {
         setEntered('');
         return;
       }
-      const preCheckNow = Date.now();
-      const persistedBeforeVerify = loadPinLockoutState(
-        lockoutState,
-        preCheckNow
-      );
-      if (getRemainingCooldownSeconds(persistedBeforeVerify, preCheckNow) > 0) {
-        setLockoutState(persistedBeforeVerify);
-        setNowMs(preCheckNow);
-        setEntered('');
-        return;
-      }
-      verifyingRef.current = true;
-      setIsVerifying(true);
-      try {
-        const result = await verifyPinCredential(next, pinHash);
-        if (result.valid) {
-          clearPinLockoutState();
-          setEntered('');
-          setErrorKind('none');
-          await onUnlock(result.upgradedCredential ?? undefined);
-          return;
-        }
-
-        const currentNow = Date.now();
-        const latestPersisted = loadPinLockoutState(lockoutState, currentNow);
-        const nextLockout = computeNextLockoutState(
-          latestPersisted,
-          currentNow
-        );
-        savePinLockoutState(nextLockout);
-        setLockoutState(nextLockout);
-        setNowMs(currentNow);
-        void onPinLockoutChange?.(nextLockout);
-
-        setErrorKind(result.malformed ? 'malformed' : 'wrong');
-        window.setTimeout(() => {
-          setEntered('');
-        }, 450);
-      } catch {
-        setErrorKind('malformed');
-        window.setTimeout(() => {
-          setEntered('');
-        }, 450);
-      } finally {
-        verifyingRef.current = false;
-        setIsVerifying(false);
-      }
+      await verifySecret(next);
     }
   };
 
-  const handleBiometric = async () => {
-    if (!biometricCredentialId || checkingBio) return;
-    setCheckingBio(true);
-    const ok = await verifyBiometricCredential(biometricCredentialId);
-    setCheckingBio(false);
-    if (ok) {
-      clearPinLockoutState();
-      setEntered('');
-      setErrorKind('none');
-      await onUnlock();
-    }
+  const handlePassphraseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isInputDisabled || !entered.trim()) return;
+    setErrorKind('none');
+    await verifySecret(entered);
   };
-
-  useEffect(() => {
-    if (biometricEnabled && biometricCredentialId) {
-      // Gently offer biometric prompt on initial lock display
-      const timer = setTimeout(() => {
-        void handleBiometric();
-      }, 250);
-      return () => clearTimeout(timer);
-    }
-  }, []);
 
   const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -180,7 +178,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         : t(lang, 'pinCooldownWait');
     alertMessage = template.replace('{seconds}', formattedSeconds);
   } else if (errorKind === 'wrong') {
-    alertMessage = t(lang, 'wrongPin');
+    alertMessage =
+      secretKind === 'passphrase' ? t(lang, 'wrongPassphrase') : t(lang, 'wrongPin');
   }
 
   return (
@@ -192,31 +191,36 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           </div>
           <h1 className="text-2xl font-bold">{t(lang, 'lockTitle')}</h1>
           <p className="text-lg text-[var(--text-secondary)] mt-1">
-            {isVerifying ? t(lang, 'pinVerifying') : t(lang, 'lockSubtitle')}
+            {isVerifying
+              ? t(lang, 'pinVerifying')
+              : secretKind === 'passphrase'
+                ? t(lang, 'lockSubtitlePassphrase')
+                : t(lang, 'lockSubtitle')}
           </p>
         </div>
 
-        {/* PIN Indicators */}
-        <div
-          className="flex items-center justify-center gap-4 mb-5"
-          aria-label="PIN progress"
-        >
-          {[0, 1, 2, 3].map((idx) => {
-            const filled = idx < entered.length;
-            return (
-              <div
-                key={idx}
-                className={`w-6 h-6 rounded-full border-2 transition-colors ${
-                  errorKind !== 'none' || isCoolingDown
-                    ? 'bg-red-700 border-red-800'
-                    : filled
-                      ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)]'
-                      : 'bg-transparent border-[var(--border-subtle)]'
-                }`}
-              />
-            );
-          })}
-        </div>
+        {secretKind === 'pin4' && (
+          <div
+            className="flex items-center justify-center gap-4 mb-5"
+            aria-label="PIN progress"
+          >
+            {[0, 1, 2, 3].map((idx) => {
+              const filled = idx < entered.length;
+              return (
+                <div
+                  key={idx}
+                  className={`w-6 h-6 rounded-full border-2 transition-colors ${
+                    errorKind !== 'none' || isCoolingDown
+                      ? 'bg-red-700 border-red-800'
+                      : filled
+                        ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)]'
+                        : 'bg-transparent border-[var(--border-subtle)]'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        )}
 
         {alertMessage && (
           <p
@@ -228,64 +232,128 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           </p>
         )}
 
-        {/* Numeric Keypad (>=56px touch targets) */}
-        <div className="grid grid-cols-3 gap-3 mb-5">
-          {digits.map((d) => (
+        {secretKind === 'pin4' ? (
+          <div className="grid grid-cols-3 gap-3 mb-5">
+            {digits.map((d) => (
+              <button
+                key={d}
+                type="button"
+                disabled={isInputDisabled}
+                onClick={() => void handleDigit(d)}
+                className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed text-2xl font-bold tabular-nums transition-transform"
+              >
+                {formatNumber(d, banglaNumerals)}
+              </button>
+            ))}
             <button
-              key={d}
               type="button"
-              disabled={isKeypadDisabled}
-              onClick={() => void handleDigit(d)}
+              disabled={isInputDisabled}
+              onClick={() => {
+                setEntered('');
+                setErrorKind('none');
+              }}
+              className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] disabled:opacity-50 disabled:cursor-not-allowed text-base font-semibold px-2"
+            >
+              {t(lang, 'clearPin')}
+            </button>
+            <button
+              type="button"
+              disabled={isInputDisabled}
+              onClick={() => void handleDigit('0')}
               className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed text-2xl font-bold tabular-nums transition-transform"
             >
-              {formatNumber(d, banglaNumerals)}
+              {formatNumber('0', banglaNumerals)}
             </button>
-          ))}
-          <button
-            type="button"
-            disabled={isKeypadDisabled}
-            onClick={() => {
-              setEntered('');
-              setErrorKind('none');
-            }}
-            className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] disabled:opacity-50 disabled:cursor-not-allowed text-base font-semibold px-2"
+            <button
+              type="button"
+              disabled={isInputDisabled}
+              onClick={() => {
+                setEntered((prev) => prev.slice(0, -1));
+                setErrorKind('none');
+              }}
+              className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] disabled:opacity-50 disabled:cursor-not-allowed text-base font-semibold flex items-center justify-center gap-1.5 px-2"
+            >
+              <Delete className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'backspace')}</span>
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => void handlePassphraseSubmit(e)}
+            className="space-y-4 mb-5"
           >
-            {t(lang, 'clearPin')}
-          </button>
-          <button
-            type="button"
-            disabled={isKeypadDisabled}
-            onClick={() => void handleDigit('0')}
-            className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed text-2xl font-bold tabular-nums transition-transform"
-          >
-            {formatNumber('0', banglaNumerals)}
-          </button>
-          <button
-            type="button"
-            disabled={isKeypadDisabled}
-            onClick={() => {
-              setEntered((prev) => prev.slice(0, -1));
-              setErrorKind('none');
-            }}
-            className="min-h-[64px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] disabled:opacity-50 disabled:cursor-not-allowed text-base font-semibold flex items-center justify-center gap-1.5 px-2"
-          >
-            <Delete className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>{t(lang, 'backspace')}</span>
-          </button>
-        </div>
+            <div className="flex gap-2">
+              <input
+                type={showPassphrase ? 'text' : 'password'}
+                disabled={isInputDisabled}
+                value={entered}
+                onChange={(e) => {
+                  setEntered(e.target.value);
+                  setErrorKind('none');
+                }}
+                placeholder={t(lang, 'passphrasePlaceholder')}
+                className="flex-1 min-w-0 min-h-[58px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg"
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                disabled={isInputDisabled}
+                onClick={() => setShowPassphrase((v) => !v)}
+                aria-label={
+                  showPassphrase ? t(lang, 'hideSecret') : t(lang, 'showSecret')
+                }
+                className="min-h-[58px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-bold text-base flex items-center shrink-0"
+              >
+                {showPassphrase ? (
+                  <EyeOff className="w-5 h-5" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-5 h-5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            <button
+              type="submit"
+              disabled={isInputDisabled || !entered.trim()}
+              className="w-full min-h-[58px] rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-xl disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t(lang, 'unlockBtn')}
+            </button>
+          </form>
+        )}
 
-        {biometricEnabled && biometricCredentialId && (
-          <button
-            type="button"
-            onClick={() => void handleBiometric()}
-            disabled={checkingBio}
-            className="w-full min-h-[58px] rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-3 px-4 active:scale-[0.99] transition-transform"
-          >
-            <Fingerprint className="w-6 h-6 shrink-0" aria-hidden="true" />
-            <span>{t(lang, 'unlockWithFingerprint')}</span>
-          </button>
+        <p className="text-sm text-center text-[var(--text-secondary)] leading-relaxed">
+          {t(lang, 'pinRecoveryBody')}
+        </p>
+
+        {onResetApp && (
+          <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] text-center">
+            <button
+              type="button"
+              disabled={isVerifying}
+              onClick={() => setConfirmForgotReset(true)}
+              className="w-full min-h-[48px] px-3 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-semibold text-sm disabled:opacity-50"
+            >
+              {t(lang, 'forgotPinResetBtn')}
+            </button>
+          </div>
         )}
       </div>
+
+      {onResetApp && (
+        <ConfirmDialog
+          open={confirmForgotReset}
+          lang={lang}
+          title={t(lang, 'forgotPinResetTitle')}
+          message={t(lang, 'forgotPinResetConfirmBody')}
+          confirmLabel={t(lang, 'eraseAndStartFreshBtn')}
+          danger
+          onCancel={() => setConfirmForgotReset(false)}
+          onConfirm={() => {
+            setConfirmForgotReset(false);
+            void onResetApp();
+          }}
+        />
+      )}
     </div>
   );
 };

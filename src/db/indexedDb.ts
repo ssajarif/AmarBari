@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   DataSnapshot,
+  EncryptedRecordEnvelope,
   FullBackupPayload,
   Lease,
   LeaseTermsHistory,
@@ -8,15 +9,27 @@ import type {
   Payment,
   PhotoAsset,
   Property,
+  ProtectedAppMeta,
+  PublicAppSettings,
   Tenant,
   Unit,
 } from '../types/ledger';
-import { clearPinLockoutState } from '../utils/security';
+import {
+  clearActiveEncryptionKey,
+  clearPinLockoutState,
+  decryptSensitiveRecord,
+  EncryptionLockedError,
+  EncryptionNotInitializedError,
+  encryptSensitiveRecord,
+  hasActiveEncryptionKey,
+  parseEncryptionMetadata,
+  parseStoredPinCredential,
+} from '../utils/security';
 
 const DB_NAME = 'amar-bari-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
-const STORES = [
+export const ENCRYPTED_STORES = [
   'properties',
   'units',
   'tenants',
@@ -26,29 +39,45 @@ const STORES = [
   'payments',
   'photos',
   'snapshots',
-  'settings',
+  'protectedMeta',
 ] as const;
 
-export type StoreName = (typeof STORES)[number];
+export type EncryptedStoreName = (typeof ENCRYPTED_STORES)[number];
+const ALL_STORES = [...ENCRYPTED_STORES, 'settings'] as const;
+type InternalStoreName = (typeof ALL_STORES)[number];
 
-export const DEFAULT_SETTINGS: AppSettings = {
+export const DEFAULT_PUBLIC_SETTINGS: PublicAppSettings = {
   id: 'app_settings',
-  setupCompleted: false,
   language: 'en',
   banglaNumerals: false,
   themeMode: 'light',
   highContrast: false,
-  gridColumns: 3,
-  activePropertyId: null,
+  autoLockMinutes: 5,
   pinHash: null,
   pinLockout: null,
-  biometricEnabled: false,
-  biometricCredentialId: null,
-  autoLockMinutes: 5,
+  encryptionMeta: null,
+};
+
+export const DEFAULT_PROTECTED_META: ProtectedAppMeta = {
+  id: 'protected_profile',
+  setupCompleted: false,
+  gridColumns: 3,
+  activePropertyId: null,
   lastExportAt: null,
   lastDriveBackupAt: null,
   lastDailySnapshotDate: null,
   firstDataCreatedAt: null,
+};
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  ...DEFAULT_PUBLIC_SETTINGS,
+  setupCompleted: DEFAULT_PROTECTED_META.setupCompleted,
+  gridColumns: DEFAULT_PROTECTED_META.gridColumns,
+  activePropertyId: DEFAULT_PROTECTED_META.activePropertyId,
+  lastExportAt: DEFAULT_PROTECTED_META.lastExportAt,
+  lastDriveBackupAt: DEFAULT_PROTECTED_META.lastDriveBackupAt,
+  lastDailySnapshotDate: DEFAULT_PROTECTED_META.lastDailySnapshotDate,
+  firstDataCreatedAt: DEFAULT_PROTECTED_META.firstDataCreatedAt,
 };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -59,14 +88,17 @@ function openDB(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      for (const storeName of STORES) {
+      for (const storeName of ALL_STORES) {
         if (!db.objectStoreNames.contains(storeName)) {
           db.createObjectStore(storeName, { keyPath: 'id' });
         }
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error);
+    };
   });
   return dbPromise;
 }
@@ -84,73 +116,314 @@ export async function requestPersistentStorage(): Promise<boolean> {
   return false;
 }
 
-export async function getAllFromStore<T>(storeName: StoreName): Promise<T[]> {
+function sanitizePublicSettings(raw: unknown): PublicAppSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_PUBLIC_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    id: 'app_settings',
+    language: obj.language === 'bn' ? 'bn' : 'en',
+    banglaNumerals: Boolean(obj.banglaNumerals),
+    themeMode:
+      obj.themeMode === 'dark' || obj.themeMode === 'system'
+        ? obj.themeMode
+        : 'light',
+    highContrast: Boolean(obj.highContrast),
+    autoLockMinutes:
+      typeof obj.autoLockMinutes === 'number' &&
+      Number.isFinite(obj.autoLockMinutes)
+        ? obj.autoLockMinutes
+        : 5,
+    pinHash: typeof obj.pinHash === 'string' ? obj.pinHash : null,
+    pinLockout:
+      obj.pinLockout && typeof obj.pinLockout === 'object'
+        ? (obj.pinLockout as PublicAppSettings['pinLockout'])
+        : null,
+    encryptionMeta:
+      obj.encryptionMeta && typeof obj.encryptionMeta === 'object'
+        ? (obj.encryptionMeta as PublicAppSettings['encryptionMeta'])
+        : null,
+  };
+}
+
+export function isEncryptionConfigured(pub: PublicAppSettings): boolean {
+  return (
+    typeof pub.pinHash === 'string' &&
+    parseStoredPinCredential(pub.pinHash).kind === 'v2' &&
+    parseEncryptionMetadata(pub.encryptionMeta) !== null
+  );
+}
+
+async function rawGetAll<T>(storeName: InternalStoreName): Promise<T[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const req = store.getAll();
+    const req = tx.objectStore(storeName).getAll();
     req.onsuccess = () => resolve((req.result as T[]) || []);
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function putInStore<T>(storeName: StoreName, item: T): Promise<void> {
+async function rawCountStore(storeName: InternalStoreName): Promise<number> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).count();
+    req.onsuccess = () => resolve(req.result || 0);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function rawPutInStore<T>(
+  storeName: InternalStoreName,
+  item: T
+): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).put(item);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
   });
 }
 
-export async function putManyInStore<T>(storeName: StoreName, items: T[]): Promise<void> {
-  if (items.length === 0) return;
+export interface AtomicStoreOp {
+  storeName: EncryptedStoreName;
+  clear?: boolean;
+  putEnvelopes?: EncryptedRecordEnvelope[];
+  deleteIds?: string[];
+}
+
+async function executeAtomicTransaction(
+  ops: AtomicStoreOp[],
+  nextPublicSettings?: PublicAppSettings
+): Promise<void> {
+  const storeSet = new Set<InternalStoreName>();
+  for (const op of ops) {
+    storeSet.add(op.storeName);
+  }
+  if (nextPublicSettings) {
+    storeSet.add('settings');
+  }
+  const storeNames = Array.from(storeSet);
+  if (storeNames.length === 0) return;
+
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    for (const item of items) {
-      store.put(item);
+    const tx = db.transaction(storeNames, 'readwrite');
+    if (nextPublicSettings) {
+      tx.objectStore('settings').put(sanitizePublicSettings(nextPublicSettings));
+    }
+    for (const op of ops) {
+      const store = tx.objectStore(op.storeName);
+      if (op.clear) {
+        store.clear();
+      }
+      if (op.deleteIds) {
+        for (const id of op.deleteIds) {
+          store.delete(id);
+        }
+      }
+      if (op.putEnvelopes) {
+        for (const env of op.putEnvelopes) {
+          store.put(env);
+        }
+      }
     }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () =>
+      reject(tx.error || new Error('Atomic IndexedDB transaction aborted'));
   });
 }
 
-export async function deleteFromStore(storeName: StoreName, id: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+/**
+ * Reads strictly minimal non-sensitive UI/lock preferences (`PublicAppSettings`).
+ * Safe to call while locked on cold boot.
+ */
+export async function loadPublicSettings(): Promise<PublicAppSettings> {
+  const all = await rawGetAll<unknown>('settings');
+  const existing = all.find(
+    (s) => s && typeof s === 'object' && (s as { id?: string }).id === 'app_settings'
+  );
+  if (!existing) {
+    const initial = { ...DEFAULT_PUBLIC_SETTINGS };
+    await rawPutInStore('settings', initial);
+    return initial;
+  }
+  return sanitizePublicSettings(existing);
 }
 
-export async function clearStore(storeName: StoreName): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+/**
+ * Persists strictly minimal non-sensitive preferences (`PublicAppSettings`).
+ * Strips any unexpected fields so sensitive data cannot be written into `settings`.
+ */
+export async function savePublicSettings(
+  next: PublicAppSettings
+): Promise<void> {
+  await rawPutInStore('settings', sanitizePublicSettings(next));
+}
+
+/**
+ * Checks whether any protected stores already hold records while encryption metadata
+ * is missing (e.g. incomplete dev DB). Counts only; reads zero sensitive values.
+ */
+export async function hasUnencryptedOrOrphanProtectedRecords(): Promise<boolean> {
+  const pub = await loadPublicSettings();
+  if (isEncryptionConfigured(pub)) {
+    return false;
+  }
+  const counts = await Promise.all(
+    ENCRYPTED_STORES.map((s) => rawCountStore(s))
+  );
+  return counts.some((c) => c > 0);
+}
+
+/**
+ * Centralized fail-closed enforcement gate for all sensitive database operations.
+ * Ensures PIN/passphrase setup AND encryption initialization succeeded AND the
+ * runtime DEK is unlocked in memory before reading or writing any sensitive store.
+ */
+export async function assertDatabaseUnlocked(): Promise<PublicAppSettings> {
+  const pub = await loadPublicSettings();
+  if (!isEncryptionConfigured(pub)) {
+    throw new EncryptionNotInitializedError(
+      'PIN/passphrase and device encryption must be configured before storing or reading protected data.'
+    );
+  }
+  if (!hasActiveEncryptionKey()) {
+    throw new EncryptionLockedError(
+      'Amar Bari is locked. Unlock with your PIN or passphrase first.'
+    );
+  }
+  return pub;
+}
+
+export async function getAllFromStore<T extends { id: string }>(
+  storeName: EncryptedStoreName
+): Promise<T[]> {
+  await assertDatabaseUnlocked();
+  const rawRows = await rawGetAll<unknown>(storeName);
+  return Promise.all(
+    rawRows.map((row) => decryptSensitiveRecord<T>(storeName, row))
+  );
+}
+
+export async function putInStore<T extends { id: string }>(
+  storeName: EncryptedStoreName,
+  item: T
+): Promise<void> {
+  await assertDatabaseUnlocked();
+  const envelope = await encryptSensitiveRecord(storeName, item);
+  await rawPutInStore(storeName, envelope);
+}
+
+export async function putManyInStore<T extends { id: string }>(
+  storeName: EncryptedStoreName,
+  items: T[]
+): Promise<void> {
+  if (items.length === 0) return;
+  await assertDatabaseUnlocked();
+  const envelopes = await Promise.all(
+    items.map((item) => encryptSensitiveRecord(storeName, item))
+  );
+  await executeAtomicTransaction([{ storeName, putEnvelopes: envelopes }]);
+}
+
+export async function deleteFromStore(
+  storeName: EncryptedStoreName,
+  id: string
+): Promise<void> {
+  await assertDatabaseUnlocked();
+  await executeAtomicTransaction([{ storeName, deleteIds: [id] }]);
+}
+
+export async function clearStore(storeName: EncryptedStoreName): Promise<void> {
+  await assertDatabaseUnlocked();
+  await executeAtomicTransaction([{ storeName, clear: true }]);
+}
+
+async function loadProtectedMeta(): Promise<ProtectedAppMeta> {
+  await assertDatabaseUnlocked();
+  const rows = await getAllFromStore<ProtectedAppMeta>('protectedMeta');
+  const existing = rows.find((r) => r.id === 'protected_profile');
+  if (!existing) {
+    return { ...DEFAULT_PROTECTED_META };
+  }
+  return { ...DEFAULT_PROTECTED_META, ...existing, id: 'protected_profile' };
+}
+
+function splitAppSettings(full: AppSettings): {
+  publicPart: PublicAppSettings;
+  protectedPart: ProtectedAppMeta;
+} {
+  const publicPart = sanitizePublicSettings(full);
+  const protectedPart: ProtectedAppMeta = {
+    id: 'protected_profile',
+    setupCompleted: Boolean(full.setupCompleted),
+    gridColumns:
+      full.gridColumns === 2 || full.gridColumns === 3 || full.gridColumns === 4
+        ? full.gridColumns
+        : 3,
+    activePropertyId: full.activePropertyId ?? null,
+    lastExportAt: full.lastExportAt ?? null,
+    lastDriveBackupAt: full.lastDriveBackupAt ?? null,
+    lastDailySnapshotDate: full.lastDailySnapshotDate ?? null,
+    firstDataCreatedAt: full.firstDataCreatedAt ?? null,
+  };
+  return { publicPart, protectedPart };
 }
 
 export async function loadSettings(): Promise<AppSettings> {
-  const all = await getAllFromStore<AppSettings>('settings');
-  const existing = all.find((s) => s.id === 'app_settings');
-  if (!existing) {
-    await putInStore('settings', DEFAULT_SETTINGS);
-    return DEFAULT_SETTINGS;
-  }
-  return { ...DEFAULT_SETTINGS, ...existing };
+  const pub = await assertDatabaseUnlocked();
+  const prot = await loadProtectedMeta();
+  return {
+    ...pub,
+    setupCompleted: prot.setupCompleted,
+    gridColumns: prot.gridColumns,
+    activePropertyId: prot.activePropertyId,
+    lastExportAt: prot.lastExportAt,
+    lastDriveBackupAt: prot.lastDriveBackupAt,
+    lastDailySnapshotDate: prot.lastDailySnapshotDate,
+    firstDataCreatedAt: prot.firstDataCreatedAt,
+  };
 }
 
 export async function saveSettings(next: AppSettings): Promise<void> {
-  await putInStore('settings', next);
+  await assertDatabaseUnlocked();
+  const { publicPart, protectedPart } = splitAppSettings(next);
+  const metaEnvelope = await encryptSensitiveRecord(
+    'protectedMeta',
+    protectedPart
+  );
+  await executeAtomicTransaction(
+    [{ storeName: 'protectedMeta', putEnvelopes: [metaEnvelope] }],
+    publicPart
+  );
+}
+
+/**
+ * Commits initial PIN/passphrase encryption setup atomically alongside the initial
+ * encrypted `protectedMeta` profile record. Requires active DEK in memory.
+ */
+export async function commitInitialEncryptionSetup(
+  publicSettingsWithCrypto: PublicAppSettings
+): Promise<void> {
+  if (!isEncryptionConfigured(publicSettingsWithCrypto) || !hasActiveEncryptionKey()) {
+    throw new EncryptionNotInitializedError(
+      'Encryption key material must be initialized before persisting setup.'
+    );
+  }
+  const metaEnvelope = await encryptSensitiveRecord(
+    'protectedMeta',
+    DEFAULT_PROTECTED_META
+  );
+  await executeAtomicTransaction(
+    [{ storeName: 'protectedMeta', putEnvelopes: [metaEnvelope] }],
+    publicSettingsWithCrypto
+  );
 }
 
 export interface AllAppData {
@@ -167,6 +440,7 @@ export interface AllAppData {
 }
 
 export async function loadAllAppData(): Promise<AllAppData> {
+  await assertDatabaseUnlocked();
   const [
     properties,
     units,
@@ -203,6 +477,112 @@ export async function loadAllAppData(): Promise<AllAppData> {
     snapshots: snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     settings,
   };
+}
+
+export async function completeBuildingSetupAtomic(params: {
+  property: Property;
+  units: Unit[];
+  nextSettings: AppSettings;
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  const { publicPart, protectedPart } = splitAppSettings(params.nextSettings);
+
+  // Encrypt all records BEFORE opening IndexedDB transaction
+  const [propEnv, unitEnvs, metaEnv] = await Promise.all([
+    encryptSensitiveRecord('properties', params.property),
+    Promise.all(
+      params.units.map((u) => encryptSensitiveRecord('units', u))
+    ),
+    encryptSensitiveRecord('protectedMeta', protectedPart),
+  ]);
+
+  await executeAtomicTransaction(
+    [
+      { storeName: 'properties', putEnvelopes: [propEnv] },
+      { storeName: 'units', putEnvelopes: unitEnvs },
+      { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
+    ],
+    publicPart
+  );
+}
+
+export async function loadSampleBuildingAtomic(params: {
+  property: Property;
+  units: Unit[];
+  tenants: Tenant[];
+  leases: Lease[];
+  termsHistory: LeaseTermsHistory[];
+  payments: Payment[];
+  nextSettings: AppSettings;
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  const { publicPart, protectedPart } = splitAppSettings(params.nextSettings);
+
+  const [
+    propEnv,
+    unitEnvs,
+    tenantEnvs,
+    leaseEnvs,
+    termsEnvs,
+    paymentEnvs,
+    metaEnv,
+  ] = await Promise.all([
+    encryptSensitiveRecord('properties', params.property),
+    Promise.all(params.units.map((u) => encryptSensitiveRecord('units', u))),
+    Promise.all(params.tenants.map((t) => encryptSensitiveRecord('tenants', t))),
+    Promise.all(params.leases.map((l) => encryptSensitiveRecord('leases', l))),
+    Promise.all(
+      params.termsHistory.map((th) => encryptSensitiveRecord('termsHistory', th))
+    ),
+    Promise.all(
+      params.payments.map((p) => encryptSensitiveRecord('payments', p))
+    ),
+    encryptSensitiveRecord('protectedMeta', protectedPart),
+  ]);
+
+  await executeAtomicTransaction(
+    [
+      { storeName: 'properties', clear: true, putEnvelopes: [propEnv] },
+      { storeName: 'units', clear: true, putEnvelopes: unitEnvs },
+      { storeName: 'tenants', clear: true, putEnvelopes: tenantEnvs },
+      { storeName: 'leases', clear: true, putEnvelopes: leaseEnvs },
+      { storeName: 'termsHistory', clear: true, putEnvelopes: termsEnvs },
+      { storeName: 'monthlyCharges', clear: true },
+      { storeName: 'payments', clear: true, putEnvelopes: paymentEnvs },
+      { storeName: 'photos', clear: true },
+      { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
+    ],
+    publicPart
+  );
+}
+
+export async function deletePropertyCascadeAtomic(params: {
+  propertyId: string;
+  unitIds: string[];
+  leaseIds: string[];
+  termsHistoryIds: string[];
+  monthlyChargeIds: string[];
+  paymentIds: string[];
+  orphanTenantIds: string[];
+  nextSettings: AppSettings;
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  const { publicPart, protectedPart } = splitAppSettings(params.nextSettings);
+  const metaEnv = await encryptSensitiveRecord('protectedMeta', protectedPart);
+
+  await executeAtomicTransaction(
+    [
+      { storeName: 'properties', deleteIds: [params.propertyId] },
+      { storeName: 'units', deleteIds: params.unitIds },
+      { storeName: 'leases', deleteIds: params.leaseIds },
+      { storeName: 'termsHistory', deleteIds: params.termsHistoryIds },
+      { storeName: 'monthlyCharges', deleteIds: params.monthlyChargeIds },
+      { storeName: 'payments', deleteIds: params.paymentIds },
+      { storeName: 'tenants', deleteIds: params.orphanTenantIds },
+      { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
+    ],
+    publicPart
+  );
 }
 
 export async function buildBackupPayload(
@@ -263,18 +643,24 @@ export async function createSnapshot(
     payload,
   };
 
-  await putInStore('snapshots', snapshot);
+  const snapEnv = await encryptSensitiveRecord('snapshots', snapshot);
 
-  // Prune: keep last 7 daily snapshots and last 10 pre-action snapshots
-  const allSnapshots = (await getAllFromStore<DataSnapshot>('snapshots')).sort((a, b) =>
+  const allSnapshots = [snapshot, ...data.snapshots].sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
   );
   const dailies = allSnapshots.filter((s) => s.kind === 'daily');
   const preActions = allSnapshots.filter((s) => s.kind === 'pre_action');
-  const toDelete = [...dailies.slice(7), ...preActions.slice(10)];
-  for (const old of toDelete) {
-    await deleteFromStore('snapshots', old.id);
-  }
+  const toDeleteIds = [...dailies.slice(7), ...preActions.slice(10)].map(
+    (old) => old.id
+  );
+
+  await executeAtomicTransaction([
+    {
+      storeName: 'snapshots',
+      putEnvelopes: [snapEnv],
+      deleteIds: toDeleteIds,
+    },
+  ]);
 
   return snapshot;
 }
@@ -284,43 +670,25 @@ export async function restoreFromBackupPayload(
   preserveSecuritySettings = true
 ): Promise<void> {
   const currentSettings = await loadSettings();
-
-  await Promise.all([
-    clearStore('properties'),
-    clearStore('units'),
-    clearStore('tenants'),
-    clearStore('leases'),
-    clearStore('termsHistory'),
-    clearStore('monthlyCharges'),
-    clearStore('payments'),
-    ...(payload.photos ? [clearStore('photos')] : []),
-  ]);
-
-  await Promise.all([
-    putManyInStore('properties', payload.properties || []),
-    putManyInStore('units', payload.units || []),
-    putManyInStore('tenants', payload.tenants || []),
-    putManyInStore('leases', payload.leases || []),
-    putManyInStore('termsHistory', payload.termsHistory || []),
-    putManyInStore('monthlyCharges', payload.monthlyCharges || []),
-    putManyInStore('payments', payload.payments || []),
-    ...(payload.photos ? [putManyInStore('photos', payload.photos)] : []),
-  ]);
-
   const firstPropId = payload.properties?.[0]?.id || null;
+
   const restoredSettings: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...(preserveSecuritySettings
       ? {
           pinHash: currentSettings.pinHash,
-          pinLockout: currentSettings.pinLockout ?? null,
-          biometricEnabled: currentSettings.biometricEnabled,
-          biometricCredentialId: currentSettings.biometricCredentialId,
+          pinLockout: currentSettings.pinLockout,
+          encryptionMeta: currentSettings.encryptionMeta,
           autoLockMinutes: currentSettings.autoLockMinutes,
           lastExportAt: currentSettings.lastExportAt,
           lastDriveBackupAt: currentSettings.lastDriveBackupAt,
         }
-      : {}),
+      : {
+          pinHash: currentSettings.pinHash,
+          pinLockout: currentSettings.pinLockout,
+          encryptionMeta: currentSettings.encryptionMeta,
+          autoLockMinutes: currentSettings.autoLockMinutes,
+        }),
     language: payload.settings?.language || currentSettings.language,
     banglaNumerals:
       payload.settings?.banglaNumerals ?? currentSettings.banglaNumerals,
@@ -333,11 +701,86 @@ export async function restoreFromBackupPayload(
       currentSettings.firstDataCreatedAt || new Date().toISOString(),
   };
 
-  await saveSettings(restoredSettings);
+  const { publicPart, protectedPart } = splitAppSettings(restoredSettings);
+
+  // Encrypt all restored collections OUTSIDE IndexedDB transaction first
+  const [
+    propEnvs,
+    unitEnvs,
+    tenantEnvs,
+    leaseEnvs,
+    termsEnvs,
+    chargeEnvs,
+    paymentEnvs,
+    photoEnvs,
+    metaEnv,
+  ] = await Promise.all([
+    Promise.all(
+      (payload.properties || []).map((p) =>
+        encryptSensitiveRecord('properties', p)
+      )
+    ),
+    Promise.all(
+      (payload.units || []).map((u) => encryptSensitiveRecord('units', u))
+    ),
+    Promise.all(
+      (payload.tenants || []).map((t) => encryptSensitiveRecord('tenants', t))
+    ),
+    Promise.all(
+      (payload.leases || []).map((l) => encryptSensitiveRecord('leases', l))
+    ),
+    Promise.all(
+      (payload.termsHistory || []).map((th) =>
+        encryptSensitiveRecord('termsHistory', th)
+      )
+    ),
+    Promise.all(
+      (payload.monthlyCharges || []).map((mc) =>
+        encryptSensitiveRecord('monthlyCharges', mc)
+      )
+    ),
+    Promise.all(
+      (payload.payments || []).map((pay) =>
+        encryptSensitiveRecord('payments', pay)
+      )
+    ),
+    payload.photos
+      ? Promise.all(
+          payload.photos.map((ph) => encryptSensitiveRecord('photos', ph))
+        )
+      : Promise.resolve(null),
+    encryptSensitiveRecord('protectedMeta', protectedPart),
+  ]);
+
+  const ops: AtomicStoreOp[] = [
+    { storeName: 'properties', clear: true, putEnvelopes: propEnvs },
+    { storeName: 'units', clear: true, putEnvelopes: unitEnvs },
+    { storeName: 'tenants', clear: true, putEnvelopes: tenantEnvs },
+    { storeName: 'leases', clear: true, putEnvelopes: leaseEnvs },
+    { storeName: 'termsHistory', clear: true, putEnvelopes: termsEnvs },
+    { storeName: 'monthlyCharges', clear: true, putEnvelopes: chargeEnvs },
+    { storeName: 'payments', clear: true, putEnvelopes: paymentEnvs },
+    ...(photoEnvs
+      ? [{ storeName: 'photos' as const, clear: true, putEnvelopes: photoEnvs }]
+      : []),
+    { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
+  ];
+
+  await executeAtomicTransaction(ops, publicPart);
 }
 
 export async function resetAllAppData(): Promise<void> {
+  clearActiveEncryptionKey();
   clearPinLockoutState();
-  await Promise.all(STORES.map((s) => clearStore(s)));
-  await saveSettings({ ...DEFAULT_SETTINGS });
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(ALL_STORES, 'readwrite');
+    for (const storeName of ALL_STORES) {
+      tx.objectStore(storeName).clear();
+    }
+    tx.objectStore('settings').put({ ...DEFAULT_PUBLIC_SETTINGS });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Reset aborted'));
+  });
 }

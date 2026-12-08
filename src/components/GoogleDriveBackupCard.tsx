@@ -29,7 +29,16 @@ import {
   uploadDriveBackup,
   type DriveBackupFileItem,
 } from '../services/googleDriveBackup';
-import type { FullBackupPayload, Language } from '../types/ledger';
+import type {
+  EncryptedBackupEnvelope,
+  FullBackupPayload,
+  Language,
+} from '../types/ledger';
+import {
+  encryptBackupPayload,
+  isEncryptedBackupEnvelope,
+} from '../utils/security';
+import { BackupCryptoModal } from './BackupCryptoModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
@@ -81,6 +90,9 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     useState<DriveBackupFileItem | null>(null);
   const [pendingDeleteFile, setPendingDeleteFile] =
     useState<DriveBackupFileItem | null>(null);
+  const [showEncryptDriveModal, setShowEncryptDriveModal] = useState(false);
+  const [pendingEncryptedEnvelope, setPendingEncryptedEnvelope] =
+    useState<EncryptedBackupEnvelope | null>(null);
 
   const handleDriveError = useCallback(
     (err: unknown, fallbackKey: 'driveErrorGeneric' | 'invalidBackupFile' = 'driveErrorGeneric') => {
@@ -188,7 +200,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     setBackups([]);
   };
 
-  const handleBackupNow = async () => {
+  const handleBackupNow = () => {
     if (!isOnline) {
       setErrorMsg(t(lang, 'driveOfflineNotice'));
       setErrorDetail('');
@@ -200,22 +212,32 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
       setErrorDetail('');
       return;
     }
-
-    setBusyAction('backup');
     setErrorMsg('');
     setErrorDetail('');
     setStatusMsg('');
+    setShowEncryptDriveModal(true);
+  };
+
+  const executeEncryptedBackupUpload = async (backupSecret: string) => {
+    if (!accessToken) {
+      setNeedsAuth(true);
+      throw new Error(t(lang, 'driveSessionExpired'));
+    }
+    setBusyAction('backup');
     try {
       const payload = await buildBackupPayload(true);
-      await uploadDriveBackup(accessToken, payload);
+      const envelope = await encryptBackupPayload(payload, backupSecret);
+      await uploadDriveBackup(accessToken, envelope);
       const nowIso = new Date().toISOString();
       if (onDriveBackupSaved) {
         await onDriveBackupSaved(nowIso);
       }
+      setShowEncryptDriveModal(false);
       setStatusMsg(t(lang, 'driveBackupSuccess'));
       await loadListWithToken(accessToken);
     } catch (err) {
       handleDriveError(err);
+      throw err;
     } finally {
       setBusyAction('none');
     }
@@ -239,8 +261,12 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     setErrorDetail('');
     setStatusMsg('');
     try {
-      const payload = await downloadDriveBackup(accessToken, file.id);
-      await onRestoreBackup(payload);
+      const downloaded = await downloadDriveBackup(accessToken, file.id);
+      if (isEncryptedBackupEnvelope(downloaded)) {
+        setPendingEncryptedEnvelope(downloaded);
+        return;
+      }
+      await onRestoreBackup(downloaded);
       setStatusMsg(t(lang, 'backupRestoredSuccess'));
     } catch (err) {
       handleDriveError(err, 'invalidBackupFile');
@@ -518,6 +544,28 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
           if (target) {
             void executeDelete(target);
           }
+        }}
+      />
+
+      <BackupCryptoModal
+        open={showEncryptDriveModal}
+        mode="export"
+        target="drive"
+        lang={lang}
+        onCancel={() => setShowEncryptDriveModal(false)}
+        onConfirmEncrypt={executeEncryptedBackupUpload}
+      />
+
+      <BackupCryptoModal
+        open={!!pendingEncryptedEnvelope}
+        mode="decrypt"
+        envelope={pendingEncryptedEnvelope}
+        lang={lang}
+        onCancel={() => setPendingEncryptedEnvelope(null)}
+        onDecrypted={async (decrypted) => {
+          setPendingEncryptedEnvelope(null);
+          await onRestoreBackup(decrypted);
+          setStatusMsg(t(lang, 'backupRestoredSuccess'));
         }}
       />
     </div>

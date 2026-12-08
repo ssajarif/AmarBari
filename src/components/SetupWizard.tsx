@@ -1,69 +1,87 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Check,
-  Fingerprint,
+  Eye,
+  EyeOff,
   Home,
+  KeyRound,
+  Lock,
   Plus,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { generateQuickUnitNames } from '../engine/ledgerEngine';
-import type { FullBackupPayload, Language } from '../types/ledger';
+import type {
+  EncryptedBackupEnvelope,
+  EncryptionMetadata,
+  FullBackupPayload,
+  Language,
+  LockSecretKind,
+} from '../types/ledger';
 import { formatNumber, t } from '../i18n/translations';
 import {
-  hashPin,
-  isBiometricAvailable,
-  registerBiometricCredential,
+  clearActiveEncryptionKey,
+  initializeEncryptionWithSecret,
+  isEncryptedBackupEnvelope,
+  isValidPassphrase,
+  isValidPin4,
 } from '../utils/security';
+import { BackupCryptoModal } from './BackupCryptoModal';
 import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 
 interface SetupWizardProps {
   initialLang: Language;
   initialBanglaNumerals: boolean;
+  encryptionAlreadyInitialized: boolean;
   onChangeLanguage: (lang: Language, banglaNumerals: boolean) => void;
+  onEncryptionInitialized: (crypto: {
+    pinHash: string;
+    encryptionMeta: EncryptionMetadata;
+  }) => Promise<void>;
   onCompleteSetup: (payload: {
     propertyName: string;
     propertyAddress: string;
     unitNames: string[];
-    pinHash: string | null;
-    biometricEnabled: boolean;
-    biometricCredentialId: string | null;
   }) => Promise<void>;
-  onImportBackup: (
-    payload: FullBackupPayload,
-    security: {
-      pinHash: string | null;
-      biometricEnabled: boolean;
-      biometricCredentialId: string | null;
-    }
-  ) => Promise<void>;
+  onImportBackup: (payload: FullBackupPayload) => Promise<void>;
   onLoadSample: () => Promise<void>;
 }
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
   initialLang,
   initialBanglaNumerals,
+  encryptionAlreadyInitialized,
   onChangeLanguage,
+  onEncryptionInitialized,
   onCompleteSetup,
   onImportBackup,
   onLoadSample,
 }) => {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [encryptionReady, setEncryptionReady] = useState(
+    encryptionAlreadyInitialized
+  );
+  const [step, setStep] = useState<1 | 2 | 3>(
+    encryptionAlreadyInitialized ? 2 : 1
+  );
   const [lang, setLang] = useState<Language>(initialLang);
   const [banglaNumerals, setBanglaNumerals] = useState<boolean>(
     initialBanglaNumerals
   );
 
-  // Step 1: Security
-  const [enablePin, setEnablePin] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [bioSupported, setBioSupported] = useState(false);
-  const [enableBio, setEnableBio] = useState(false);
+  // Step 1: Mandatory PIN / Passphrase
+  const [secretKind, setSecretKind] = useState<LockSecretKind>('pin4');
+  const [secret1, setSecret1] = useState('');
+  const [secret2, setSecret2] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
 
   // Step 2: Property
   const [propertyName, setPropertyName] = useState('');
   const [propertyAddress, setPropertyAddress] = useState('');
+  const [pendingEncryptedBackup, setPendingEncryptedBackup] =
+    useState<EncryptedBackupEnvelope | null>(null);
 
   // Step 3: Units
   const [letterFrom, setLetterFrom] = useState('A');
@@ -86,12 +104,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     'C5',
   ]);
   const [errorMsg, setErrorMsg] = useState('');
+  const [initFailed, setInitFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    void isBiometricAvailable().then(setBioSupported);
-  }, []);
 
   const handleLangSelect = (nextLang: Language) => {
     setLang(nextLang);
@@ -120,17 +135,68 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setErrorMsg('');
   };
 
-  const handleNextFromStep1 = () => {
-    if (enablePin && !/^\d{4}$/.test(pinInput)) {
-      setErrorMsg(
-        lang === 'bn'
-          ? 'অনুগ্রহ করে ঠিক ৪ সংখ্যার পিন দিন।'
-          : 'Please enter a 4-digit PIN (numbers only).'
-      );
-      return;
-    }
+  const ensureEncryptionInitialized = async (): Promise<boolean> => {
+    if (encryptionReady) return true;
     setErrorMsg('');
-    setStep(2);
+    setInitFailed(false);
+
+    if (secretKind === 'pin4') {
+      if (!isValidPin4(secret1)) {
+        setErrorMsg(t(lang, 'invalidPin4Msg'));
+        return false;
+      }
+    } else {
+      if (!isValidPassphrase(secret1)) {
+        setErrorMsg(t(lang, 'invalidPassphraseMsg'));
+        return false;
+      }
+    }
+
+    if (secret1 !== secret2) {
+      setErrorMsg(t(lang, 'pinMismatch'));
+      return false;
+    }
+
+    setSaving(true);
+    try {
+      const cryptoResult = await initializeEncryptionWithSecret(
+        secret1,
+        secretKind
+      );
+      await onEncryptionInitialized(cryptoResult);
+      setSecret1('');
+      setSecret2('');
+      setEncryptionReady(true);
+      return true;
+    } catch {
+      clearActiveEncryptionKey();
+      setEncryptionReady(false);
+      setInitFailed(true);
+      setErrorMsg(t(lang, 'encryptionInitFailed'));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleNextFromStep1 = async () => {
+    const ok = await ensureEncryptionInitialized();
+    if (ok) {
+      setStep(2);
+    }
+  };
+
+  const handleLoadSampleWithCrypto = async () => {
+    const ok = await ensureEncryptionInitialized();
+    if (!ok) return;
+    setSaving(true);
+    try {
+      await onLoadSample();
+    } catch {
+      setErrorMsg(t(lang, 'encryptionInitFailed'));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleNextFromStep2 = () => {
@@ -140,22 +206,6 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     }
     setErrorMsg('');
     setStep(3);
-  };
-
-  const resolveStep1Security = async () => {
-    let pinHash: string | null = null;
-    let bioCred: string | null = null;
-    if (enablePin && /^\d{4}$/.test(pinInput)) {
-      pinHash = await hashPin(pinInput);
-      if (enableBio && bioSupported) {
-        bioCred = await registerBiometricCredential();
-      }
-    }
-    return {
-      pinHash,
-      biometricEnabled: !!bioCred,
-      biometricCredentialId: bioCred,
-    };
   };
 
   const handleBackupFileSelected = async (
@@ -169,18 +219,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setErrorMsg('');
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as FullBackupPayload;
+      const parsed = JSON.parse(text) as unknown;
+      if (isEncryptedBackupEnvelope(parsed)) {
+        setPendingEncryptedBackup(parsed);
+        return;
+      }
+      const plain = parsed as FullBackupPayload;
       if (
-        !parsed ||
-        !Array.isArray(parsed.properties) ||
-        parsed.properties.length === 0 ||
-        !Array.isArray(parsed.units)
+        !plain ||
+        !Array.isArray(plain.properties) ||
+        plain.properties.length === 0 ||
+        !Array.isArray(plain.units)
       ) {
         setErrorMsg(t(lang, 'invalidBackupFile'));
         return;
       }
-      const security = await resolveStep1Security();
-      await onImportBackup(parsed, security);
+      await onImportBackup(plain);
     } catch {
       setErrorMsg(t(lang, 'invalidBackupFile'));
     } finally {
@@ -197,16 +251,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setSaving(true);
     setErrorMsg('');
     try {
-      const security = await resolveStep1Security();
-      setPinInput('');
       await onCompleteSetup({
         propertyName: propertyName.trim(),
         propertyAddress: propertyAddress.trim(),
         unitNames: cleanUnits,
-        ...security,
       });
     } catch {
-      setErrorMsg(t(lang, 'pinCryptoUnsupported'));
+      setErrorMsg(t(lang, 'encryptionInitFailed'));
     } finally {
       setSaving(false);
     }
@@ -238,7 +289,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </a>
         </div>
 
-        {/* Public Product Overview (visible without sign-in) */}
+        {/* Public Product Overview */}
         <div className="mb-5 rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-4 sm:p-5 space-y-2">
           <p className="text-base sm:text-lg text-[var(--text-primary)] font-semibold">
             {t(lang, 'setupWelcome')}
@@ -253,9 +304,25 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           {errorMsg && (
             <div
               role="alert"
-              className="mb-5 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-4 font-semibold text-lg"
+              className="mb-5 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-4 font-semibold text-base space-y-3"
             >
-              {errorMsg}
+              <p>{errorMsg}</p>
+              {initFailed && (
+                <button
+                  type="button"
+                  onClick={() => void handleNextFromStep1()}
+                  className="min-h-[48px] px-4 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-base"
+                >
+                  {t(lang, 'retryBtn')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {encryptionReady && step > 1 && (
+            <div className="mb-5 rounded-xl border border-[var(--status-paid-border)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)] px-4 py-3 font-bold text-base flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'pinLockStatusOn')}</span>
             </div>
           )}
 
@@ -308,69 +375,166 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 </label>
               </div>
 
-              <div className="pt-4 border-t border-[var(--border-subtle)]">
-                <h2 className="text-2xl font-bold mb-1">
-                  {t(lang, 'optionalPinHeading')}
-                </h2>
-                <p className="text-base text-[var(--text-secondary)] mb-4">
-                  {t(lang, 'optionalPinHint')}
-                </p>
-
-                <label className="min-h-[56px] flex items-center gap-3 p-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enablePin}
-                    onChange={(e) => setEnablePin(e.target.checked)}
-                    className="w-6 h-6 accent-[var(--accent-primary)]"
-                  />
-                  <span className="text-lg font-semibold">
-                    {t(lang, 'enablePinToggle')}
-                  </span>
-                </label>
-
-                {enablePin && (
-                  <div className="mt-4 space-y-4">
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={pinInput}
-                      onChange={(e) =>
-                        setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
-                      }
-                      placeholder={t(lang, 'pinPlaceholder')}
-                      className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-2xl font-bold tracking-widest tabular-nums"
-                    />
-                    {bioSupported && (
-                      <label className="min-h-[56px] flex items-center gap-3 p-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={enableBio}
-                          onChange={(e) => setEnableBio(e.target.checked)}
-                          className="w-6 h-6 accent-[var(--accent-primary)]"
-                        />
-                        <Fingerprint className="w-6 h-6 shrink-0" aria-hidden="true" />
-                        <span className="text-lg font-semibold">
-                          {t(lang, 'enableFingerprintToggle')}
-                        </span>
-                      </label>
-                    )}
+              {!encryptionReady && (
+                <div className="pt-4 border-t border-[var(--border-subtle)] space-y-4">
+                  <div>
+                    <h2 className="text-2xl font-bold mb-1">
+                      {t(lang, 'optionalPinHeading')}
+                    </h2>
+                    <p className="text-base text-[var(--text-secondary)]">
+                      {t(lang, 'optionalPinHint')}
+                    </p>
                   </div>
-                )}
-              </div>
+
+                  {/* PIN vs Passphrase Toggle */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecretKind('pin4');
+                        setSecret1('');
+                        setSecret2('');
+                        setErrorMsg('');
+                      }}
+                      className={`min-h-[56px] px-4 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                        secretKind === 'pin4'
+                          ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <Lock className="w-5 h-5 shrink-0" aria-hidden="true" />
+                      <span>{t(lang, 'lockTypePin4Label')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecretKind('passphrase');
+                        setSecret1('');
+                        setSecret2('');
+                        setErrorMsg('');
+                      }}
+                      className={`min-h-[56px] px-4 rounded-xl border-2 font-bold text-base flex items-center justify-center gap-2 ${
+                        secretKind === 'passphrase'
+                          ? 'border-[var(--accent-primary)] bg-[var(--status-paid-bg)] text-[var(--status-paid-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <KeyRound className="w-5 h-5 shrink-0" aria-hidden="true" />
+                      <span>{t(lang, 'lockTypePassphraseLabel')}</span>
+                    </button>
+                  </div>
+
+                  {secretKind === 'pin4' && (
+                    <div className="rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3.5 text-sm font-semibold flex items-start gap-2.5 leading-relaxed">
+                      <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{t(lang, 'pin4RiskNotice')}</span>
+                    </div>
+                  )}
+
+                  {secretKind === 'pin4' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-base font-bold mb-1">
+                          {t(lang, 'pinPlaceholder')} *
+                        </label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={secret1}
+                          onChange={(e) =>
+                            setSecret1(
+                              e.target.value.replace(/\D/g, '').slice(0, 4)
+                            )
+                          }
+                          placeholder="••••"
+                          className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-2xl font-bold tracking-widest tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-base font-bold mb-1">
+                          {t(lang, 'confirmPinPlaceholder')} *
+                        </label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={secret2}
+                          onChange={(e) =>
+                            setSecret2(
+                              e.target.value.replace(/\D/g, '').slice(0, 4)
+                            )
+                          }
+                          placeholder="••••"
+                          className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-2xl font-bold tracking-widest tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-base font-bold mb-1">
+                          {t(lang, 'passphrasePlaceholder')} *
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type={showPassphrase ? 'text' : 'password'}
+                            value={secret1}
+                            onChange={(e) => setSecret1(e.target.value)}
+                            placeholder={t(lang, 'passphrasePlaceholder')}
+                            className="flex-1 min-w-0 min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg"
+                            autoComplete="new-password"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassphrase((v) => !v)}
+                            aria-label={
+                              showPassphrase
+                                ? t(lang, 'hideSecret')
+                                : t(lang, 'showSecret')
+                            }
+                            className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-bold text-base flex items-center shrink-0"
+                          >
+                            {showPassphrase ? (
+                              <EyeOff className="w-5 h-5" aria-hidden="true" />
+                            ) : (
+                              <Eye className="w-5 h-5" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-base font-bold mb-1">
+                          {t(lang, 'confirmPassphrasePlaceholder')} *
+                        </label>
+                        <input
+                          type={showPassphrase ? 'text' : 'password'}
+                          value={secret2}
+                          onChange={(e) => setSecret2(e.target.value)}
+                          placeholder={t(lang, 'confirmPassphrasePlaceholder')}
+                          className="w-full min-h-[56px] px-4 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-lg"
+                          autoComplete="new-password"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-4 flex flex-col gap-3">
                 <button
                   type="button"
-                  onClick={handleNextFromStep1}
-                  className="w-full min-h-[58px] rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-xl"
+                  disabled={saving}
+                  onClick={() => void handleNextFromStep1()}
+                  className="w-full min-h-[58px] rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-xl disabled:opacity-60"
                 >
                   {t(lang, 'nextStep')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void onLoadSample()}
-                  className="w-full min-h-[56px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-[var(--text-primary)] font-semibold text-lg px-4"
+                  disabled={saving}
+                  onClick={() => void handleLoadSampleWithCrypto()}
+                  className="w-full min-h-[56px] rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-[var(--text-primary)] font-semibold text-lg px-4 disabled:opacity-60"
                 >
                   {t(lang, 'loadSampleQuickly')}
                 </button>
@@ -417,17 +581,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               </div>
 
               <div className="flex flex-wrap gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => {
-                    setErrorMsg('');
-                    setStep(1);
-                  }}
-                  className="min-h-[58px] px-6 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-lg"
-                >
-                  {t(lang, 'back')}
-                </button>
+                {!encryptionReady && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setErrorMsg('');
+                      setStep(1);
+                    }}
+                    className="min-h-[58px] px-6 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-lg"
+                  >
+                    {t(lang, 'back')}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={saving}
@@ -475,10 +641,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 lang={lang}
                 banglaNumerals={banglaNumerals}
                 restoreOnly
-                onRestoreBackup={async (payload) => {
-                  const security = await resolveStep1Security();
-                  await onImportBackup(payload, security);
-                }}
+                onRestoreBackup={onImportBackup}
               />
             </div>
           )}
@@ -666,7 +829,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           )}
         </div>
 
-        {/* Public App Overview & Privacy Policy Link (also required for OAuth verification) */}
+        {/* Public App Overview & Privacy Policy Link */}
         <footer className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 text-center space-y-2">
           <p className="text-base text-[var(--text-secondary)]">
             {t(lang, 'appOverviewShort')}
@@ -681,6 +844,18 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </p>
         </footer>
       </div>
+
+      <BackupCryptoModal
+        open={!!pendingEncryptedBackup}
+        mode="decrypt"
+        envelope={pendingEncryptedBackup}
+        lang={lang}
+        onCancel={() => setPendingEncryptedBackup(null)}
+        onDecrypted={async (decrypted) => {
+          setPendingEncryptedBackup(null);
+          await onImportBackup(decrypted);
+        }}
+      />
     </div>
   );
 };
