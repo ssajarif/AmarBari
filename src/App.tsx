@@ -68,9 +68,11 @@ import type {
 import { buildYearlySummaryData } from './utils/reportExporter';
 import {
   clearActiveEncryptionKey,
+  clearPendingWebAuthnChallenge,
   clearPinLockoutState,
   encryptBackupPayload,
   hasActiveEncryptionKey,
+  registerWebAuthnUnlock,
   rewrapDekWithNewSecret,
 } from './utils/security';
 import { LockScreen } from './components/LockScreen';
@@ -161,12 +163,14 @@ export default function App() {
       pinHash: loaded.settings.pinHash,
       pinLockout: loaded.settings.pinLockout,
       encryptionMeta: loaded.settings.encryptionMeta,
+      webauthnMeta: loaded.settings.webauthnMeta ?? null,
     });
     return loaded;
   }, []);
 
   const lockApplication = useCallback(() => {
     clearActiveEncryptionKey();
+    clearPendingWebAuthnChallenge();
     setData(null);
     setSubScreen({ type: 'none' });
     setActivePastTenantsUnitId(null);
@@ -453,6 +457,47 @@ export default function App() {
     const next: AppSettings = { ...latest, ...partial };
     await saveSettings(next);
     await reloadData();
+  };
+
+  const handleWebAuthnUnlocked = async (nextSignCount?: number) => {
+    const latestPub = await loadPublicSettings();
+    const updatedWebAuthn =
+      latestPub.webauthnMeta &&
+      typeof nextSignCount === 'number' &&
+      nextSignCount > latestPub.webauthnMeta.signCount
+        ? { ...latestPub.webauthnMeta, signCount: nextSignCount }
+        : latestPub.webauthnMeta ?? null;
+    const cleanedPub: PublicAppSettings = {
+      ...latestPub,
+      pinLockout: null,
+      webauthnMeta: updatedWebAuthn,
+    };
+    await savePublicSettings(cleanedPub);
+    setPublicSettings(cleanedPub);
+    const loaded = await reloadData();
+    setIsLocked(false);
+    if (loaded.settings.setupCompleted && loaded.properties.length > 0) {
+      const label =
+        loaded.settings.language === 'bn'
+          ? 'দৈনিক স্বয়ংক্রিয় ব্যাকআপ'
+          : 'Daily automatic copy';
+      await createSnapshot('daily', label);
+      await reloadData();
+    }
+  };
+
+  const handleEnableWebAuthnUnlock = async (currentSecret: string) => {
+    const latestPub = await loadPublicSettings();
+    const webauthnMeta = await registerWebAuthnUnlock({
+      currentSecret,
+      storedPinHash: latestPub.pinHash,
+      currentMeta: latestPub.encryptionMeta,
+    });
+    await handleUpdateSettings({ webauthnMeta });
+  };
+
+  const handleDisableWebAuthnUnlock = async () => {
+    await handleUpdateSettings({ webauthnMeta: null });
   };
 
   // Re-wrap DEK when changing PIN or passphrase in Settings
@@ -1206,9 +1251,11 @@ export default function App() {
         banglaNumerals={bootBn}
         pinHash={publicSettings.pinHash}
         encryptionMeta={publicSettings.encryptionMeta}
+        webauthnMeta={publicSettings.webauthnMeta ?? null}
         initialLockout={publicSettings.pinLockout ?? null}
         onPinLockoutChange={handleLockoutPersist}
         onUnlock={handleUnlocked}
+        onWebAuthnSuccess={handleWebAuthnUnlocked}
         onResetApp={handleResetApp}
       />
     );
@@ -1459,6 +1506,8 @@ export default function App() {
         snapshots={data.snapshots}
         onUpdateSettings={handleUpdateSettings}
         onUpdateLockSecret={handleUpdateLockSecret}
+        onEnableWebAuthnUnlock={handleEnableWebAuthnUnlock}
+        onDisableWebAuthnUnlock={handleDisableWebAuthnUnlock}
         onLockNow={lockApplication}
         onSwitchProperty={handleSwitchProperty}
         onAddProperty={handleAddProperty}

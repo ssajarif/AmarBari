@@ -1,20 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Delete, Eye, EyeOff, Lock } from 'lucide-react';
+import { Delete, Eye, EyeOff, Fingerprint, Lock } from 'lucide-react';
 import type {
   EncryptionMetadata,
   Language,
   PinLockoutState,
+  WebAuthnUnlockMetadata,
 } from '../types/ledger';
 import { formatNumber, t } from '../i18n/translations';
 import {
+  checkWebAuthnCapabilities,
   clearPinLockoutState,
   computeNextLockoutState,
   getRemainingCooldownSeconds,
   isValidPin4,
   loadPinLockoutState,
   LOCKOUT_TRIGGER_ATTEMPTS,
+  parseWebAuthnMetadata,
   savePinLockoutState,
   unlockEncryptionWithSecret,
+  unlockEncryptionWithWebAuthn,
+  type WebAuthnFailureReason,
 } from '../utils/security';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -23,9 +28,11 @@ interface LockScreenProps {
   banglaNumerals: boolean;
   pinHash: string;
   encryptionMeta: EncryptionMetadata;
+  webauthnMeta?: WebAuthnUnlockMetadata | null;
   initialLockout?: PinLockoutState | null;
   onPinLockoutChange?: (next: PinLockoutState) => Promise<void> | void;
   onUnlock: () => Promise<void> | void;
+  onWebAuthnSuccess?: (nextSignCount?: number) => Promise<void> | void;
   onResetApp?: () => Promise<void> | void;
 }
 
@@ -34,17 +41,22 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   banglaNumerals,
   pinHash,
   encryptionMeta,
+  webauthnMeta,
   initialLockout,
   onPinLockoutChange,
   onUnlock,
+  onWebAuthnSuccess,
   onResetApp,
 }) => {
   const secretKind = encryptionMeta.secretKind;
   const [entered, setEntered] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
-  const [errorKind, setErrorKind] = useState<'none' | 'wrong' | 'malformed'>(
-    'none'
-  );
+  const [errorKind, setErrorKind] = useState<
+    'none' | 'wrong' | 'malformed' | 'webauthn'
+  >('none');
+  const [webauthnErrorReason, setWebauthnErrorReason] =
+    useState<WebAuthnFailureReason | null>(null);
+  const [webauthnSupported, setWebauthnSupported] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [confirmForgotReset, setConfirmForgotReset] = useState(false);
   const [lockoutState, setLockoutState] = useState<PinLockoutState>(() =>
@@ -52,6 +64,30 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const verifyingRef = useRef(false);
+
+  const parsedWebAuthn = parseWebAuthnMetadata(webauthnMeta);
+  const canAttemptWebAuthn = Boolean(
+    webauthnSupported &&
+      parsedWebAuthn &&
+      typeof window !== 'undefined' &&
+      parsedWebAuthn.rpId === window.location.hostname
+  );
+
+  useEffect(() => {
+    let active = true;
+    if (!parsedWebAuthn) {
+      setWebauthnSupported(false);
+      return;
+    }
+    void checkWebAuthnCapabilities().then((caps) => {
+      if (active) {
+        setWebauthnSupported(caps.supported);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [webauthnMeta]);
 
   // Sync strictest persisted lockout state across localStorage and IndexedDB
   useEffect(() => {
@@ -165,12 +201,49 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     await verifySecret(entered);
   };
 
+  const handleWebAuthnUnlock = async () => {
+    if (verifyingRef.current || isVerifying || !canAttemptWebAuthn) return;
+    verifyingRef.current = true;
+    setIsVerifying(true);
+    setErrorKind('none');
+    setWebauthnErrorReason(null);
+    try {
+      const res = await unlockEncryptionWithWebAuthn(webauthnMeta);
+      if (res.valid) {
+        clearPinLockoutState();
+        setEntered('');
+        if (onWebAuthnSuccess) {
+          await onWebAuthnSuccess(res.nextSignCount);
+        } else {
+          await onUnlock();
+        }
+        return;
+      }
+      setErrorKind('webauthn');
+      setWebauthnErrorReason(res.reason || 'verification_failed');
+    } catch {
+      setErrorKind('webauthn');
+      setWebauthnErrorReason('verification_failed');
+    } finally {
+      verifyingRef.current = false;
+      setIsVerifying(false);
+    }
+  };
+
   const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
   const formattedSeconds = formatNumber(remainingSeconds, banglaNumerals);
   let alertMessage = '';
   if (errorKind === 'malformed') {
     alertMessage = t(lang, 'pinCredentialMalformed');
+  } else if (errorKind === 'webauthn' && webauthnErrorReason) {
+    if (webauthnErrorReason === 'cancelled') {
+      alertMessage = t(lang, 'fingerprintCancelled');
+    } else if (webauthnErrorReason === 'prf_unavailable') {
+      alertMessage = t(lang, 'fingerprintPrfUnsupported');
+    } else {
+      alertMessage = t(lang, 'fingerprintFailed');
+    }
   } else if (remainingSeconds > 0) {
     const template =
       lockoutState.failedAttempts >= LOCKOUT_TRIGGER_ATTEMPTS
@@ -230,6 +303,25 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           >
             {alertMessage}
           </p>
+        )}
+
+        {canAttemptWebAuthn && (
+          <div className="mb-5 space-y-3">
+            <button
+              type="button"
+              disabled={isVerifying}
+              onClick={() => void handleWebAuthnUnlock()}
+              className="w-full min-h-[58px] px-4 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg flex items-center justify-center gap-2.5 disabled:opacity-50"
+            >
+              <Fingerprint className="w-6 h-6 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'unlockWithFingerprint')}</span>
+            </button>
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+              <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+              <span>{t(lang, 'fingerprintOrUsePin')}</span>
+              <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+            </div>
+          </div>
         )}
 
         {secretKind === 'pin4' ? (

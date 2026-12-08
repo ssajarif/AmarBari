@@ -56,6 +56,7 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicAppSettings = {
   pinHash: null,
   pinLockout: null,
   encryptionMeta: null,
+  webauthnMeta: null,
 };
 
 export const DEFAULT_PROTECTED_META: ProtectedAppMeta = {
@@ -143,6 +144,10 @@ function sanitizePublicSettings(raw: unknown): PublicAppSettings {
     encryptionMeta:
       obj.encryptionMeta && typeof obj.encryptionMeta === 'object'
         ? (obj.encryptionMeta as PublicAppSettings['encryptionMeta'])
+        : null,
+    webauthnMeta:
+      obj.webauthnMeta && typeof obj.webauthnMeta === 'object'
+        ? (obj.webauthnMeta as PublicAppSettings['webauthnMeta'])
         : null,
   };
 }
@@ -679,6 +684,7 @@ export async function restoreFromBackupPayload(
           pinHash: currentSettings.pinHash,
           pinLockout: currentSettings.pinLockout,
           encryptionMeta: currentSettings.encryptionMeta,
+          webauthnMeta: currentSettings.webauthnMeta ?? null,
           autoLockMinutes: currentSettings.autoLockMinutes,
           lastExportAt: currentSettings.lastExportAt,
           lastDriveBackupAt: currentSettings.lastDriveBackupAt,
@@ -687,6 +693,7 @@ export async function restoreFromBackupPayload(
           pinHash: currentSettings.pinHash,
           pinLockout: currentSettings.pinLockout,
           encryptionMeta: currentSettings.encryptionMeta,
+          webauthnMeta: currentSettings.webauthnMeta ?? null,
           autoLockMinutes: currentSettings.autoLockMinutes,
         }),
     language: payload.settings?.language || currentSettings.language,

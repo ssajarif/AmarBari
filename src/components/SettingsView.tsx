@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Fingerprint,
   History,
   KeyRound,
   Lock,
@@ -34,9 +35,12 @@ import {
   t,
 } from '../i18n/translations';
 import {
+  checkWebAuthnCapabilities,
   isEncryptedBackupEnvelope,
   isValidPassphrase,
   isValidPin4,
+  WebAuthnUnlockError,
+  type WebAuthnCapabilities,
 } from '../utils/security';
 import { BackupCryptoModal } from './BackupCryptoModal';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -54,6 +58,8 @@ interface SettingsViewProps {
     newSecret: string;
     newKind: LockSecretKind;
   }) => Promise<void>;
+  onEnableWebAuthnUnlock?: (currentSecret: string) => Promise<void>;
+  onDisableWebAuthnUnlock?: () => Promise<void>;
   onLockNow: () => void;
   onSwitchProperty: (propertyId: string) => Promise<void>;
   onAddProperty: (payload: {
@@ -77,6 +83,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   snapshots,
   onUpdateSettings,
   onUpdateLockSecret,
+  onEnableWebAuthnUnlock,
+  onDisableWebAuthnUnlock,
   onLockNow,
   onSwitchProperty,
   onAddProperty,
@@ -102,6 +110,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pinMsg, setPinMsg] = useState('');
   const [pinError, setPinError] = useState('');
   const [savingSecret, setSavingSecret] = useState(false);
+
+  // WebAuthn PRF Biometric / Passkey unlock state
+  const [webauthnCaps, setWebauthnCaps] = useState<WebAuthnCapabilities | null>(
+    null
+  );
+  const [showBioSetupForm, setShowBioSetupForm] = useState(false);
+  const [bioConfirmSecret, setBioConfirmSecret] = useState('');
+  const [bioMsg, setBioMsg] = useState('');
+  const [bioError, setBioError] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void checkWebAuthnCapabilities().then((caps) => {
+      if (active) setWebauthnCaps(caps);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Multi-building management state
   const [showAddBuilding, setShowAddBuilding] = useState(false);
@@ -177,6 +205,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     } finally {
       setSavingSecret(false);
+    }
+  };
+
+  const handleEnableBioSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onEnableWebAuthnUnlock) return;
+    setBioError('');
+    setBioMsg('');
+    if (!bioConfirmSecret.trim()) {
+      setBioError(t(lang, 'requiredField'));
+      return;
+    }
+    setSavingBio(true);
+    try {
+      await onEnableWebAuthnUnlock(bioConfirmSecret);
+      setBioConfirmSecret('');
+      setShowBioSetupForm(false);
+      setBioMsg(t(lang, 'fingerprintSaved'));
+    } catch (err) {
+      if (err instanceof WebAuthnUnlockError) {
+        if (err.reason === 'cancelled') {
+          setBioError(t(lang, 'fingerprintCancelled'));
+        } else if (err.reason === 'prf_unavailable') {
+          setBioError(t(lang, 'fingerprintPrfUnsupported'));
+        } else if (err.reason === 'unsupported') {
+          setBioError(t(lang, 'fingerprintStatusUnsupported'));
+        } else {
+          setBioError(t(lang, 'fingerprintFailed'));
+        }
+      } else {
+        const msg = err instanceof Error ? err.message : '';
+        setBioError(
+          msg.toLowerCase().includes('incorrect')
+            ? t(lang, 'currentSecretWrong')
+            : t(lang, 'fingerprintFailed')
+        );
+      }
+    } finally {
+      setSavingBio(false);
+    }
+  };
+
+  const handleDisableBio = async () => {
+    if (!onDisableWebAuthnUnlock) return;
+    setBioError('');
+    setBioMsg('');
+    setSavingBio(true);
+    try {
+      await onDisableWebAuthnUnlock();
+      setBioMsg(t(lang, 'fingerprintDisabled'));
+    } finally {
+      setSavingBio(false);
     }
   };
 
@@ -785,9 +865,107 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         <div className="space-y-4 pt-3 border-t border-[var(--border-subtle)]">
-          <p className="text-base text-[var(--text-secondary)]">
-            {t(lang, 'fingerprintStatusUnsupported')}
-          </p>
+          {/* WebAuthn PRF Biometric / Passkey Unlock */}
+          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] space-y-3">
+            <div className="flex items-start gap-2.5">
+              <Fingerprint
+                className="w-5 h-5 text-[var(--accent-primary)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="space-y-1 flex-1 min-w-0">
+                <p className="text-base font-bold">
+                  {settings.webauthnMeta
+                    ? t(lang, 'fingerprintStatusOn')
+                    : webauthnCaps?.supported
+                      ? t(lang, 'fingerprintStatusReady')
+                      : t(lang, 'fingerprintStatusUnsupported')}
+                </p>
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                  {t(lang, 'fingerprintClientBoundary')}
+                </p>
+              </div>
+            </div>
+
+            {bioMsg && (
+              <p className="text-base font-semibold text-[var(--status-paid-text)]">
+                {bioMsg}
+              </p>
+            )}
+            {bioError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3 font-semibold text-sm"
+              >
+                {bioError}
+              </div>
+            )}
+
+            {settings.webauthnMeta ? (
+              onDisableWebAuthnUnlock && (
+                <button
+                  type="button"
+                  disabled={savingBio}
+                  onClick={() => void handleDisableBio()}
+                  className="min-h-[52px] px-4 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--bg-surface)] text-[var(--status-unpaid-text)] font-bold text-base disabled:opacity-60"
+                >
+                  {t(lang, 'fingerprintDisableBtn')}
+                </button>
+              )
+            ) : webauthnCaps?.supported && onEnableWebAuthnUnlock ? (
+              !showBioSetupForm ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBioSetupForm(true);
+                    setBioError('');
+                    setBioMsg('');
+                    setBioConfirmSecret('');
+                  }}
+                  className="min-h-[52px] px-4 rounded-xl border border-[var(--accent-primary)] bg-[var(--bg-surface)] text-[var(--accent-primary)] font-bold text-base flex items-center gap-2"
+                >
+                  <Fingerprint className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>{t(lang, 'fingerprintRegisterBtn')}</span>
+                </button>
+              ) : (
+                <form
+                  onSubmit={(e) => void handleEnableBioSubmit(e)}
+                  className="space-y-3 pt-1"
+                >
+                  <label className="block text-sm font-bold">
+                    {t(lang, 'fingerprintConfirmPinHint')}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={bioConfirmSecret}
+                    onChange={(e) => setBioConfirmSecret(e.target.value)}
+                    placeholder={t(lang, 'currentSecretLabel')}
+                    className="w-full min-h-[52px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-lg"
+                    autoComplete="current-password"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={savingBio}
+                      onClick={() => setShowBioSetupForm(false)}
+                      className="min-h-[48px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base"
+                    >
+                      {t(lang, 'cancel')}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingBio}
+                      className="min-h-[48px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-base disabled:opacity-60"
+                    >
+                      {savingBio
+                        ? t(lang, 'fingerprintRegisteringBtn')
+                        : t(lang, 'fingerprintRegisterBtn')}
+                    </button>
+                  </div>
+                </form>
+              )
+            ) : null}
+          </div>
 
           <div>
             <label className="block text-lg font-bold mb-2">

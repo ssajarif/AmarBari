@@ -5,6 +5,7 @@ import type {
   FullBackupPayload,
   LockSecretKind,
   PinLockoutState,
+  WebAuthnUnlockMetadata,
 } from '../types/ledger';
 
 export const PIN_CREDENTIAL_VERSION = 'v2';
@@ -1065,4 +1066,1121 @@ export function getRemainingCooldownSeconds(
     return 0;
   }
   return Math.ceil((state.lockedUntilMs - nowMs) / 1000);
+}
+
+// ============================================================================
+// WebAuthn PRF Local Key-Wrapping & Client-Side Assertion Verification
+// ============================================================================
+// IMPORTANT THREAT-MODEL BOUNDARY:
+// Amar Bari is a static client-only web app (GitHub Pages). WebAuthn is used
+// here with the WebAuthn Level 3 `prf` extension + `userVerification: 'required'`
+// to derive an ephemeral hardware/OS-bound wrapping key that unwraps `activeDek`
+// without storing any plaintext DEK on disk. However, client-only verification
+// of assertions is NOT independently verified by a trusted Relying Party server.
+
+export const WEBAUTHN_META_VERSION = 1;
+export const WEBAUTHN_PRF_SALT_BYTES = 32;
+export const WEBAUTHN_CHALLENGE_BYTES = 32;
+export const WEBAUTHN_CHALLENGE_TTL_MS = 120_000;
+
+const WEBAUTHN_DEK_WRAP_AAD = new TextEncoder().encode(
+  'amar-bari:webauthn-dek-wrap:v1'
+);
+const WEBAUTHN_HKDF_INFO = new TextEncoder().encode(
+  'amar-bari:webauthn-prf-kek:v1'
+);
+
+interface PrfExtensionClientInputs {
+  prf?: {
+    eval?: {
+      first: BufferSource;
+    };
+  };
+}
+
+interface PrfExtensionClientOutputs {
+  prf?: {
+    enabled?: boolean;
+    results?: {
+      first?: ArrayBuffer;
+    };
+  };
+}
+
+export type WebAuthnFailureReason =
+  | 'cancelled'
+  | 'unsupported'
+  | 'prf_unavailable'
+  | 'invalid_state'
+  | 'malformed'
+  | 'verification_failed';
+
+export class WebAuthnUnlockError extends Error {
+  readonly reason: WebAuthnFailureReason;
+  constructor(reason: WebAuthnFailureReason, message: string) {
+    super(message);
+    this.name = 'WebAuthnUnlockError';
+    this.reason = reason;
+  }
+}
+
+export interface WebAuthnCapabilities {
+  supported: boolean;
+  secureContext: boolean;
+  platformAuthenticatorAvailable: boolean;
+}
+
+export interface WebAuthnUnlockResult {
+  valid: boolean;
+  reason?: WebAuthnFailureReason;
+  nextSignCount?: number;
+  signatureVerifiedLocally: boolean;
+}
+
+// Ephemeral single-use challenge held only in JS memory (never persisted)
+let pendingWebAuthnChallenge: {
+  kind: 'create' | 'get';
+  bytes: Uint8Array;
+  expiresAtMs: number;
+} | null = null;
+
+export function issueWebAuthnChallenge(
+  kind: 'create' | 'get',
+  nowMs = Date.now()
+): Uint8Array {
+  const cryptoApi = getWebCrypto();
+  const bytes = cryptoApi.getRandomValues(
+    new Uint8Array(WEBAUTHN_CHALLENGE_BYTES)
+  );
+  pendingWebAuthnChallenge = {
+    kind,
+    bytes,
+    expiresAtMs: nowMs + WEBAUTHN_CHALLENGE_TTL_MS,
+  };
+  return new Uint8Array(bytes);
+}
+
+export function consumeWebAuthnChallenge(
+  kind: 'create' | 'get',
+  nowMs = Date.now()
+): Uint8Array | null {
+  const current = pendingWebAuthnChallenge;
+  pendingWebAuthnChallenge = null;
+  if (!current || current.kind !== kind || nowMs > current.expiresAtMs) {
+    return null;
+  }
+  return current.bytes;
+}
+
+export function clearPendingWebAuthnChallenge(): void {
+  pendingWebAuthnChallenge = null;
+}
+
+function toArrayBuffer(view: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return copy.buffer;
+}
+
+function getRuntimeLocation(): { origin: string; hostname: string } {
+  const loc = (globalThis as { location?: { origin?: string; hostname?: string } })
+    .location;
+  if (!loc || !loc.origin || !loc.hostname) {
+    throw new WebAuthnUnlockError(
+      'unsupported',
+      'Browser origin information is unavailable.'
+    );
+  }
+  return { origin: loc.origin, hostname: loc.hostname };
+}
+
+function getRuntimeCredentials(): CredentialsContainer {
+  const nav = (globalThis as { navigator?: { credentials?: CredentialsContainer } })
+    .navigator;
+  if (
+    !nav ||
+    !nav.credentials ||
+    typeof nav.credentials.create !== 'function' ||
+    typeof nav.credentials.get !== 'function'
+  ) {
+    throw new WebAuthnUnlockError(
+      'unsupported',
+      'WebAuthn API is not available in this browser.'
+    );
+  }
+  return nav.credentials;
+}
+
+export async function checkWebAuthnCapabilities(): Promise<WebAuthnCapabilities> {
+  const isSecure =
+    typeof globalThis !== 'undefined' &&
+    Boolean((globalThis as { isSecureContext?: boolean }).isSecureContext);
+  const pkc = (globalThis as { PublicKeyCredential?: typeof PublicKeyCredential })
+    .PublicKeyCredential;
+  const nav = (globalThis as { navigator?: { credentials?: CredentialsContainer } })
+    .navigator;
+  const hasApi =
+    Boolean(pkc) &&
+    Boolean(nav?.credentials) &&
+    typeof nav?.credentials?.create === 'function' &&
+    typeof nav?.credentials?.get === 'function';
+
+  if (!isSecure || !hasApi || !pkc) {
+    return {
+      supported: false,
+      secureContext: isSecure,
+      platformAuthenticatorAvailable: false,
+    };
+  }
+
+  let platformAvailable = false;
+  try {
+    if (typeof pkc.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+      platformAvailable =
+        await pkc.isUserVerifyingPlatformAuthenticatorAvailable();
+    }
+  } catch {
+    platformAvailable = false;
+  }
+
+  return {
+    supported: true,
+    secureContext: isSecure,
+    platformAuthenticatorAvailable: platformAvailable,
+  };
+}
+
+export function parseWebAuthnMetadata(meta: unknown): {
+  credentialId: Uint8Array;
+  rpId: string;
+  publicKeySpki: Uint8Array | null;
+  publicKeyAlg: number | null;
+  prfSalt: Uint8Array;
+  wrappedDek: Uint8Array;
+  dekIv: Uint8Array;
+  signCount: number;
+  registeredAt: string;
+} | null {
+  if (!meta || typeof meta !== 'object') return null;
+  const obj = meta as Record<string, unknown>;
+  if (obj.version !== WEBAUTHN_META_VERSION) return null;
+  if (
+    typeof obj.credentialId !== 'string' ||
+    typeof obj.rpId !== 'string' ||
+    !obj.rpId ||
+    obj.rpId.length > 255 ||
+    typeof obj.prfSalt !== 'string' ||
+    typeof obj.wrappedDek !== 'string' ||
+    typeof obj.dekIv !== 'string' ||
+    typeof obj.registeredAt !== 'string'
+  ) {
+    return null;
+  }
+  if (
+    typeof obj.signCount !== 'number' ||
+    !Number.isSafeInteger(obj.signCount) ||
+    obj.signCount < 0
+  ) {
+    return null;
+  }
+
+  const credentialId = fromBase64Url(obj.credentialId);
+  const prfSalt = fromBase64Url(obj.prfSalt);
+  const wrappedDek = fromBase64Url(obj.wrappedDek);
+  const dekIv = fromBase64Url(obj.dekIv);
+
+  if (
+    !credentialId ||
+    credentialId.byteLength < 16 ||
+    !prfSalt ||
+    prfSalt.byteLength !== WEBAUTHN_PRF_SALT_BYTES ||
+    !wrappedDek ||
+    wrappedDek.byteLength < 32 ||
+    !dekIv ||
+    dekIv.byteLength !== AES_GCM_IV_BYTES
+  ) {
+    return null;
+  }
+
+  let publicKeySpki: Uint8Array | null = null;
+  let publicKeyAlg: number | null = null;
+  if (obj.publicKeySpki !== null && obj.publicKeySpki !== undefined) {
+    if (
+      typeof obj.publicKeySpki !== 'string' ||
+      typeof obj.publicKeyAlg !== 'number' ||
+      !Number.isSafeInteger(obj.publicKeyAlg)
+    ) {
+      return null;
+    }
+    publicKeySpki = fromBase64Url(obj.publicKeySpki);
+    if (!publicKeySpki || publicKeySpki.byteLength < 24) {
+      return null;
+    }
+    publicKeyAlg = obj.publicKeyAlg;
+  }
+
+  return {
+    credentialId,
+    rpId: obj.rpId,
+    publicKeySpki,
+    publicKeyAlg,
+    prfSalt,
+    wrappedDek,
+    dekIv,
+    signCount: obj.signCount,
+    registeredAt: obj.registeredAt,
+  };
+}
+
+export async function validateWebAuthnClientData(params: {
+  clientDataJson: BufferSource;
+  expectedType: 'webauthn.create' | 'webauthn.get';
+  expectedChallenge: Uint8Array;
+  expectedOrigin: string;
+}): Promise<Uint8Array> {
+  const bytes =
+    params.clientDataJson instanceof Uint8Array
+      ? params.clientDataJson
+      : new Uint8Array(
+          params.clientDataJson instanceof ArrayBuffer
+            ? params.clientDataJson
+            : params.clientDataJson.buffer.slice(
+                params.clientDataJson.byteOffset,
+                params.clientDataJson.byteOffset + params.clientDataJson.byteLength
+              )
+        );
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes)) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Malformed WebAuthn clientDataJSON.'
+    );
+  }
+
+  if (parsed.type !== params.expectedType) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Unexpected WebAuthn ceremony type.'
+    );
+  }
+  if (typeof parsed.challenge !== 'string') {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Missing WebAuthn challenge.'
+    );
+  }
+  const returnedChallenge = fromBase64Url(parsed.challenge);
+  if (
+    !returnedChallenge ||
+    !constantTimeEqual(returnedChallenge, params.expectedChallenge)
+  ) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'WebAuthn challenge verification failed.'
+    );
+  }
+  if (parsed.origin !== params.expectedOrigin || parsed.crossOrigin === true) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'WebAuthn origin mismatch.'
+    );
+  }
+
+  const { subtle } = getWebCrypto();
+  const hashBuf = await subtle.digest('SHA-256', toArrayBuffer(bytes));
+  return new Uint8Array(hashBuf);
+}
+
+export async function parseAndVerifyAuthenticatorData(params: {
+  authData: BufferSource;
+  expectedRpId: string;
+  requireUv?: boolean;
+}): Promise<{
+  rpIdHash: Uint8Array;
+  flags: number;
+  up: boolean;
+  uv: boolean;
+  signCount: number;
+}> {
+  const bytes =
+    params.authData instanceof Uint8Array
+      ? params.authData
+      : new Uint8Array(
+          params.authData instanceof ArrayBuffer
+            ? params.authData
+            : params.authData.buffer.slice(
+                params.authData.byteOffset,
+                params.authData.byteOffset + params.authData.byteLength
+              )
+        );
+  if (bytes.byteLength < 37) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Truncated WebAuthn authenticatorData.'
+    );
+  }
+
+  const rpIdHash = bytes.subarray(0, 32);
+  const { subtle } = getWebCrypto();
+  const expectedRpIdHashBuf = await subtle.digest(
+    'SHA-256',
+    toArrayBuffer(new TextEncoder().encode(params.expectedRpId))
+  );
+  const expectedRpIdHash = new Uint8Array(expectedRpIdHashBuf);
+  if (!constantTimeEqual(rpIdHash, expectedRpIdHash)) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'WebAuthn rpIdHash mismatch.'
+    );
+  }
+
+  const flags = bytes[32];
+  const up = (flags & 0x01) !== 0;
+  const uv = (flags & 0x04) !== 0;
+
+  if (!up) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'User Presence (UP) flag was not set by authenticator.'
+    );
+  }
+  if (params.requireUv !== false && !uv) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'User Verification (UV) flag was not set by authenticator.'
+    );
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const signCount = view.getUint32(33, false);
+
+  return {
+    rpIdHash: new Uint8Array(rpIdHash),
+    flags,
+    up,
+    uv,
+    signCount,
+  };
+}
+
+/**
+ * Converts an ASN.1 DER ECDSA signature (as returned by WebAuthn authenticators)
+ * into fixed-width IEEE P1363 `(r || s)` format required by Web Crypto ECDSA.
+ */
+export function derEcdsaToP1363(
+  der: Uint8Array,
+  coordinateSize = 32
+): Uint8Array | null {
+  if (der.length < 8 || der[0] !== 0x30) return null;
+  let offset = 1;
+  let seqLen = der[offset++];
+  if (seqLen & 0x80) {
+    const numLenBytes = seqLen & 0x7f;
+    if (numLenBytes !== 1 || offset >= der.length) return null;
+    seqLen = der[offset++];
+  }
+  if (offset + seqLen !== der.length) return null;
+
+  const readInt = (): Uint8Array | null => {
+    if (offset + 2 > der.length || der[offset] !== 0x02) return null;
+    offset++;
+    const len = der[offset++];
+    if (len === 0 || offset + len > der.length) return null;
+    const raw = der.subarray(offset, offset + len);
+    offset += len;
+    // Strip optional single leading sign-extension zero byte
+    let trimmed = raw;
+    while (trimmed.length > coordinateSize && trimmed[0] === 0x00) {
+      trimmed = trimmed.subarray(1);
+    }
+    if (trimmed.length > coordinateSize) return null;
+    const out = new Uint8Array(coordinateSize);
+    out.set(trimmed, coordinateSize - trimmed.length);
+    return out;
+  };
+
+  const r = readInt();
+  const s = readInt();
+  if (!r || !s || offset !== der.length) return null;
+
+  const p1363 = new Uint8Array(coordinateSize * 2);
+  p1363.set(r, 0);
+  p1363.set(s, coordinateSize);
+  return p1363;
+}
+
+async function importSpkiPublicKey(
+  spki: Uint8Array,
+  coseAlg: number
+): Promise<{ key: CryptoKey; alg: number } | null> {
+  const { subtle } = getWebCrypto();
+  try {
+    if (coseAlg === -7) {
+      const key = await subtle.importKey(
+        'spki',
+        toArrayBuffer(spki),
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify']
+      );
+      return { key, alg: -7 };
+    }
+    if (coseAlg === -257) {
+      const key = await subtle.importKey(
+        'spki',
+        toArrayBuffer(spki),
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify']
+      );
+      return { key, alg: -257 };
+    }
+    if (coseAlg === -8) {
+      const key = await subtle.importKey(
+        'spki',
+        toArrayBuffer(spki),
+        { name: 'Ed25519' },
+        false,
+        ['verify']
+      );
+      return { key, alg: -8 };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function verifyWebAuthnAssertionSignature(params: {
+  publicKeySpki: Uint8Array;
+  publicKeyAlg: number;
+  authData: Uint8Array;
+  clientDataHash: Uint8Array;
+  signature: Uint8Array;
+}): Promise<boolean> {
+  const imported = await importSpkiPublicKey(
+    params.publicKeySpki,
+    params.publicKeyAlg
+  );
+  if (!imported) {
+    return false;
+  }
+
+  const signedPayload = new Uint8Array(
+    params.authData.byteLength + params.clientDataHash.byteLength
+  );
+  signedPayload.set(params.authData, 0);
+  signedPayload.set(params.clientDataHash, params.authData.byteLength);
+
+  const { subtle } = getWebCrypto();
+  try {
+    if (imported.alg === -7) {
+      const p1363Sig = derEcdsaToP1363(params.signature, 32);
+      if (!p1363Sig) return false;
+      return await subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        imported.key,
+        toArrayBuffer(p1363Sig),
+        toArrayBuffer(signedPayload)
+      );
+    }
+    if (imported.alg === -257) {
+      return await subtle.verify(
+        'RSASSA-PKCS1-v1_5',
+        imported.key,
+        toArrayBuffer(params.signature),
+        toArrayBuffer(signedPayload)
+      );
+    }
+    if (imported.alg === -8) {
+      return await subtle.verify(
+        'Ed25519',
+        imported.key,
+        toArrayBuffer(params.signature),
+        toArrayBuffer(signedPayload)
+      );
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function derivePrfWrappingKek(
+  prfOutput: Uint8Array,
+  prfSalt: Uint8Array
+): Promise<CryptoKey> {
+  if (prfOutput.byteLength < 32) {
+    throw new WebAuthnUnlockError(
+      'prf_unavailable',
+      'Authenticator returned insufficient PRF key material.'
+    );
+  }
+  const { subtle } = getWebCrypto();
+  const baseKey = await subtle.importKey(
+    'raw',
+    toArrayBuffer(prfOutput),
+    'HKDF',
+    false,
+    ['deriveKey']
+  );
+  return subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: toArrayBuffer(prfSalt),
+      info: toArrayBuffer(WEBAUTHN_HKDF_INFO),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['wrapKey', 'unwrapKey']
+  );
+}
+
+export async function wrapDekWithPrfOutput(params: {
+  extractableDek: CryptoKey;
+  prfOutput: Uint8Array;
+  prfSalt: Uint8Array;
+}): Promise<{ wrappedDek: Uint8Array; dekIv: Uint8Array }> {
+  const cryptoApi = getWebCrypto();
+  const dekIv = cryptoApi.getRandomValues(new Uint8Array(AES_GCM_IV_BYTES));
+  const bioKek = await derivePrfWrappingKek(params.prfOutput, params.prfSalt);
+  const wrappedBuf = await cryptoApi.subtle.wrapKey(
+    'raw',
+    params.extractableDek,
+    bioKek,
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(dekIv),
+      additionalData: toArrayBuffer(WEBAUTHN_DEK_WRAP_AAD),
+    }
+  );
+  return {
+    wrappedDek: new Uint8Array(wrappedBuf),
+    dekIv,
+  };
+}
+
+export async function unwrapDekWithPrfOutput(params: {
+  wrappedDek: Uint8Array;
+  dekIv: Uint8Array;
+  prfOutput: Uint8Array;
+  prfSalt: Uint8Array;
+}): Promise<CryptoKey> {
+  const cryptoApi = getWebCrypto();
+  const bioKek = await derivePrfWrappingKek(params.prfOutput, params.prfSalt);
+  return cryptoApi.subtle.unwrapKey(
+    'raw',
+    toArrayBuffer(params.wrappedDek),
+    bioKek,
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(params.dekIv),
+      additionalData: toArrayBuffer(WEBAUTHN_DEK_WRAP_AAD),
+    },
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export function classifyWebAuthnError(err: unknown): WebAuthnFailureReason {
+  if (err instanceof WebAuthnUnlockError) {
+    return err.reason;
+  }
+  if (err && typeof err === 'object' && 'name' in err) {
+    const name = String((err as { name?: unknown }).name);
+    if (name === 'NotAllowedError' || name === 'AbortError') {
+      return 'cancelled';
+    }
+    if (name === 'InvalidStateError') {
+      return 'invalid_state';
+    }
+    if (name === 'NotSupportedError' || name === 'SecurityError') {
+      return 'unsupported';
+    }
+  }
+  return 'verification_failed';
+}
+
+async function verifyAndExtractAssertion(params: {
+  credential: PublicKeyCredential;
+  expectedCredId: Uint8Array;
+  expectedChallenge: Uint8Array;
+  expectedOrigin: string;
+  expectedRpId: string;
+  storedSignCount: number;
+  publicKeySpki: Uint8Array | null;
+  publicKeyAlg: number | null;
+}): Promise<{
+  nextSignCount: number;
+  prfOutput: Uint8Array;
+  signatureVerifiedLocally: boolean;
+}> {
+  if (params.credential.type !== 'public-key') {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Unexpected credential type.'
+    );
+  }
+  const returnedId = new Uint8Array(params.credential.rawId);
+  if (!constantTimeEqual(returnedId, params.expectedCredId)) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'Returned credential ID does not match the registered credential.'
+    );
+  }
+
+  const response = params.credential.response as AuthenticatorAssertionResponse;
+  if (
+    !response ||
+    !response.clientDataJSON ||
+    !response.authenticatorData ||
+    !response.signature
+  ) {
+    throw new WebAuthnUnlockError(
+      'malformed',
+      'Incomplete AuthenticatorAssertionResponse.'
+    );
+  }
+
+  const clientDataHash = await validateWebAuthnClientData({
+    clientDataJson: response.clientDataJSON,
+    expectedType: 'webauthn.get',
+    expectedChallenge: params.expectedChallenge,
+    expectedOrigin: params.expectedOrigin,
+  });
+
+  const authDataBytes = new Uint8Array(response.authenticatorData);
+  const parsedAuthData = await parseAndVerifyAuthenticatorData({
+    authData: authDataBytes,
+    expectedRpId: params.expectedRpId,
+    requireUv: true,
+  });
+
+  if (
+    params.storedSignCount > 0 &&
+    parsedAuthData.signCount > 0 &&
+    parsedAuthData.signCount <= params.storedSignCount
+  ) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'WebAuthn signature counter did not advance.'
+    );
+  }
+
+  let signatureVerifiedLocally = false;
+  if (params.publicKeySpki && params.publicKeyAlg !== null) {
+    const okSig = await verifyWebAuthnAssertionSignature({
+      publicKeySpki: params.publicKeySpki,
+      publicKeyAlg: params.publicKeyAlg,
+      authData: authDataBytes,
+      clientDataHash,
+      signature: new Uint8Array(response.signature),
+    });
+    if (!okSig) {
+      throw new WebAuthnUnlockError(
+        'verification_failed',
+        'WebAuthn cryptographic signature verification failed.'
+      );
+    }
+    signatureVerifiedLocally = true;
+  }
+
+  const extResults =
+    typeof params.credential.getClientExtensionResults === 'function'
+      ? (params.credential.getClientExtensionResults() as PrfExtensionClientOutputs)
+      : undefined;
+  const prfFirst = extResults?.prf?.results?.first;
+  if (!prfFirst || prfFirst.byteLength < 32) {
+    throw new WebAuthnUnlockError(
+      'prf_unavailable',
+      'Authenticator did not return WebAuthn PRF output to unwrap local encryption key.'
+    );
+  }
+
+  return {
+    nextSignCount: Math.max(params.storedSignCount, parsedAuthData.signCount),
+    prfOutput: new Uint8Array(prfFirst),
+    signatureVerifiedLocally,
+  };
+}
+
+/**
+ * Registers a WebAuthn passkey/biometric credential with `userVerification: 'required'`
+ * and the `prf` extension, then wraps the user's DEK with HKDF(PRF output) so the DEK
+ * is never persisted in plaintext. Requires verifying the current PIN/passphrase first.
+ */
+export async function registerWebAuthnUnlock(params: {
+  currentSecret: string;
+  storedPinHash: unknown;
+  currentMeta: unknown;
+}): Promise<WebAuthnUnlockMetadata> {
+  const caps = await checkWebAuthnCapabilities();
+  if (!caps.supported) {
+    throw new WebAuthnUnlockError(
+      'unsupported',
+      'WebAuthn is unavailable in this browser or context.'
+    );
+  }
+  const parsedMeta = parseEncryptionMetadata(params.currentMeta);
+  if (!parsedMeta) {
+    throw new EncryptionNotInitializedError(
+      'Device encryption must be initialized first.'
+    );
+  }
+  const secretCheck = await verifyLockSecretCredential(
+    params.currentSecret,
+    params.storedPinHash,
+    parsedMeta.secretKind
+  );
+  if (!secretCheck.valid) {
+    throw new Error('Current PIN or passphrase is incorrect.');
+  }
+
+  const cryptoApi = getWebCrypto();
+  const { origin, hostname } = getRuntimeLocation();
+  const credentials = getRuntimeCredentials();
+
+  // Unwrap DEK strictly inside this scope using verified user secret
+  const currentKek = await deriveWrappingKek(
+    params.currentSecret,
+    parsedMeta.kdfSalt,
+    parsedMeta.iterations
+  );
+  const extractableDek = await cryptoApi.subtle.unwrapKey(
+    'raw',
+    toArrayBuffer(parsedMeta.wrappedDek),
+    currentKek,
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(parsedMeta.dekIv),
+      additionalData: toArrayBuffer(DEK_WRAP_AAD),
+    },
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+
+  const prfSalt = cryptoApi.getRandomValues(
+    new Uint8Array(WEBAUTHN_PRF_SALT_BYTES)
+  );
+  const userId = cryptoApi.getRandomValues(new Uint8Array(16));
+  const createChallenge = issueWebAuthnChallenge('create');
+
+  let createdCred: Credential | null = null;
+  try {
+    const publicKeyOptions: PublicKeyCredentialCreationOptions & {
+      extensions?: AuthenticationExtensionsClientInputs & PrfExtensionClientInputs;
+    } = {
+      challenge: toArrayBuffer(createChallenge),
+      rp: { name: 'Amar Bari', id: hostname },
+      user: {
+        id: toArrayBuffer(userId),
+        name: 'amar-bari-owner',
+        displayName: 'Amar Bari Owner',
+      },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -257 },
+        { type: 'public-key', alg: -8 },
+      ],
+      authenticatorSelection: {
+        userVerification: 'required',
+        residentKey: 'preferred',
+      },
+      timeout: 60_000,
+      attestation: 'none',
+      extensions: {
+        prf: {
+          eval: {
+            first: toArrayBuffer(prfSalt),
+          },
+        },
+      } as AuthenticationExtensionsClientInputs,
+    };
+
+    createdCred = await credentials.create({ publicKey: publicKeyOptions });
+  } catch (err) {
+    consumeWebAuthnChallenge('create');
+    throw new WebAuthnUnlockError(
+      classifyWebAuthnError(err),
+      err instanceof Error ? err.message : 'WebAuthn registration failed.'
+    );
+  }
+
+  const expectedCreateChallenge = consumeWebAuthnChallenge('create');
+  if (
+    !createdCred ||
+    !(createdCred as PublicKeyCredential).rawId ||
+    (createdCred as PublicKeyCredential).type !== 'public-key' ||
+    !expectedCreateChallenge
+  ) {
+    throw new WebAuthnUnlockError(
+      'verification_failed',
+      'WebAuthn registration did not return a valid public-key credential.'
+    );
+  }
+
+  const pkCred = createdCred as PublicKeyCredential;
+  const attResp = pkCred.response as AuthenticatorAttestationResponse;
+  if (!attResp || !attResp.clientDataJSON) {
+    throw new WebAuthnUnlockError(
+      'malformed',
+      'WebAuthn attestation response missing clientDataJSON.'
+    );
+  }
+
+  await validateWebAuthnClientData({
+    clientDataJson: attResp.clientDataJSON,
+    expectedType: 'webauthn.create',
+    expectedChallenge: expectedCreateChallenge,
+    expectedOrigin: origin,
+  });
+
+  if (typeof attResp.getAuthenticatorData === 'function') {
+    const regAuthData = attResp.getAuthenticatorData();
+    if (regAuthData) {
+      await parseAndVerifyAuthenticatorData({
+        authData: regAuthData,
+        expectedRpId: hostname,
+        requireUv: true,
+      });
+    }
+  }
+
+  const extResults =
+    typeof pkCred.getClientExtensionResults === 'function'
+      ? (pkCred.getClientExtensionResults() as PrfExtensionClientOutputs)
+      : undefined;
+  if (!extResults?.prf?.enabled) {
+    throw new WebAuthnUnlockError(
+      'prf_unavailable',
+      'This browser or authenticator does not support the WebAuthn PRF extension needed to protect encryption keys.'
+    );
+  }
+
+  let publicKeySpkiBytes: Uint8Array | null = null;
+  let publicKeyAlg: number | null = null;
+  if (
+    typeof attResp.getPublicKey === 'function' &&
+    typeof attResp.getPublicKeyAlgorithm === 'function'
+  ) {
+    const rawSpki = attResp.getPublicKey();
+    const rawAlg = attResp.getPublicKeyAlgorithm();
+    if (rawSpki) {
+      const spkiBytes = new Uint8Array(rawSpki);
+      const imported = await importSpkiPublicKey(spkiBytes, rawAlg);
+      if (imported) {
+        publicKeySpkiBytes = spkiBytes;
+        publicKeyAlg = imported.alg;
+      }
+    }
+  }
+
+  const credIdBytes = new Uint8Array(pkCred.rawId);
+  let signCount = 0;
+  let prfOutput: Uint8Array | null = extResults.prf.results?.first
+    ? new Uint8Array(extResults.prf.results.first)
+    : null;
+
+  // Per WebAuthn Level 3, many authenticators return prf.enabled=true on create()
+  // and evaluate prf.results.first during get(). Run one verification get() if needed.
+  if (!prfOutput || prfOutput.byteLength < 32) {
+    const getChallenge = issueWebAuthnChallenge('get');
+    let assertionCred: Credential | null = null;
+    try {
+      const getOptions: PublicKeyCredentialRequestOptions & {
+        extensions?: AuthenticationExtensionsClientInputs & PrfExtensionClientInputs;
+      } = {
+        challenge: toArrayBuffer(getChallenge),
+        rpId: hostname,
+        allowCredentials: [
+          {
+            id: toArrayBuffer(credIdBytes),
+            type: 'public-key',
+          },
+        ],
+        userVerification: 'required',
+        timeout: 60_000,
+        extensions: {
+          prf: {
+            eval: {
+              first: toArrayBuffer(prfSalt),
+            },
+          },
+        } as AuthenticationExtensionsClientInputs,
+      };
+      assertionCred = await credentials.get({ publicKey: getOptions });
+    } catch (err) {
+      consumeWebAuthnChallenge('get');
+      throw new WebAuthnUnlockError(
+        classifyWebAuthnError(err),
+        err instanceof Error
+          ? err.message
+          : 'WebAuthn PRF confirmation failed.'
+      );
+    }
+
+    const expectedGetChallenge = consumeWebAuthnChallenge('get');
+    if (!assertionCred || !expectedGetChallenge) {
+      throw new WebAuthnUnlockError(
+        'verification_failed',
+        'Failed to confirm WebAuthn credential.'
+      );
+    }
+    const verified = await verifyAndExtractAssertion({
+      credential: assertionCred as PublicKeyCredential,
+      expectedCredId: credIdBytes,
+      expectedChallenge: expectedGetChallenge,
+      expectedOrigin: origin,
+      expectedRpId: hostname,
+      storedSignCount: 0,
+      publicKeySpki: publicKeySpkiBytes,
+      publicKeyAlg,
+    });
+    signCount = verified.nextSignCount;
+    prfOutput = verified.prfOutput;
+  }
+
+  const { wrappedDek, dekIv } = await wrapDekWithPrfOutput({
+    extractableDek,
+    prfOutput,
+    prfSalt,
+  });
+
+  return {
+    version: WEBAUTHN_META_VERSION,
+    credentialId: toBase64Url(credIdBytes),
+    rpId: hostname,
+    publicKeySpki: publicKeySpkiBytes ? toBase64Url(publicKeySpkiBytes) : null,
+    publicKeyAlg,
+    prfSalt: toBase64Url(prfSalt),
+    wrappedDek: toBase64Url(wrappedDek),
+    dekIv: toBase64Url(dekIv),
+    signCount,
+    registeredAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Unlocks `activeDek` via WebAuthn `userVerification: 'required'`, validating
+ * the single-use challenge, origin, rpIdHash, UV/UP flags, credential ID,
+ * local cryptographic signature (when SPKI is stored), and AES-GCM unwrapping
+ * of the DEK using the hardware-derived PRF secret.
+ */
+export async function unlockEncryptionWithWebAuthn(
+  webauthnMeta: unknown
+): Promise<WebAuthnUnlockResult> {
+  const parsed = parseWebAuthnMetadata(webauthnMeta);
+  if (!parsed) {
+    return {
+      valid: false,
+      reason: 'malformed',
+      signatureVerifiedLocally: false,
+    };
+  }
+
+  const caps = await checkWebAuthnCapabilities();
+  if (!caps.supported) {
+    return {
+      valid: false,
+      reason: 'unsupported',
+      signatureVerifiedLocally: false,
+    };
+  }
+
+  const { origin, hostname } = getRuntimeLocation();
+  if (parsed.rpId !== hostname) {
+    return {
+      valid: false,
+      reason: 'verification_failed',
+      signatureVerifiedLocally: false,
+    };
+  }
+
+  const credentials = getRuntimeCredentials();
+  const challenge = issueWebAuthnChallenge('get');
+
+  let assertionCred: Credential | null = null;
+  try {
+    const requestOptions: PublicKeyCredentialRequestOptions & {
+      extensions?: AuthenticationExtensionsClientInputs & PrfExtensionClientInputs;
+    } = {
+      challenge: toArrayBuffer(challenge),
+      rpId: parsed.rpId,
+      allowCredentials: [
+        {
+          id: toArrayBuffer(parsed.credentialId),
+          type: 'public-key',
+        },
+      ],
+      userVerification: 'required',
+      timeout: 60_000,
+      extensions: {
+        prf: {
+          eval: {
+            first: toArrayBuffer(parsed.prfSalt),
+          },
+        },
+      } as AuthenticationExtensionsClientInputs,
+    };
+    assertionCred = await credentials.get({ publicKey: requestOptions });
+  } catch (err) {
+    consumeWebAuthnChallenge('get');
+    return {
+      valid: false,
+      reason: classifyWebAuthnError(err),
+      signatureVerifiedLocally: false,
+    };
+  }
+
+  const expectedChallenge = consumeWebAuthnChallenge('get');
+  if (!assertionCred || !expectedChallenge) {
+    return {
+      valid: false,
+      reason: 'verification_failed',
+      signatureVerifiedLocally: false,
+    };
+  }
+
+  try {
+    const verified = await verifyAndExtractAssertion({
+      credential: assertionCred as PublicKeyCredential,
+      expectedCredId: parsed.credentialId,
+      expectedChallenge,
+      expectedOrigin: origin,
+      expectedRpId: parsed.rpId,
+      storedSignCount: parsed.signCount,
+      publicKeySpki: parsed.publicKeySpki,
+      publicKeyAlg: parsed.publicKeyAlg,
+    });
+
+    const runtimeDek = await unwrapDekWithPrfOutput({
+      wrappedDek: parsed.wrappedDek,
+      dekIv: parsed.dekIv,
+      prfOutput: verified.prfOutput,
+      prfSalt: parsed.prfSalt,
+    });
+
+    activeDek = runtimeDek;
+    return {
+      valid: true,
+      nextSignCount: verified.nextSignCount,
+      signatureVerifiedLocally: verified.signatureVerifiedLocally,
+    };
+  } catch (err) {
+    activeDek = null;
+    return {
+      valid: false,
+      reason: classifyWebAuthnError(err),
+      signatureVerifiedLocally: false,
+    };
+  }
 }

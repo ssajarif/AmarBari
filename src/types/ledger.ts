@@ -130,6 +130,19 @@ export interface EncryptedBackupEnvelope {
   ciphertext: string;
 }
 
+export interface WebAuthnUnlockMetadata {
+  version: 1;
+  credentialId: string; // Base64URL raw credential ID
+  rpId: string; // Relying Party ID (hostname at registration)
+  publicKeySpki: string | null; // Base64URL SPKI from getPublicKey() for local Web Crypto verification
+  publicKeyAlg: number | null; // COSE algorithm (-7 ES256, -257 RS256, -8 Ed25519)
+  prfSalt: string; // Base64URL 32-byte random salt for WebAuthn PRF key derivation
+  wrappedDek: string; // AES-256-GCM wrapped 256-bit DEK using HKDF(PRF output)
+  dekIv: string; // 96-bit random IV
+  signCount: number; // Monotonic signature counter when non-zero
+  registeredAt: string; // ISO timestamp
+}
+
 /**
  * Strictly minimal non-sensitive metadata stored in plaintext IndexedDB `settings`
  * so the lock screen / onboarding UI can render in the user's language/theme and
@@ -146,6 +159,7 @@ export interface PublicAppSettings {
   pinHash: string | null;
   pinLockout: PinLockoutState | null;
   encryptionMeta: EncryptionMetadata | null;
+  webauthnMeta?: WebAuthnUnlockMetadata | null;
 }
 
 /**
