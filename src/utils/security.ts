@@ -7,6 +7,10 @@ import type {
   PinLockoutState,
   WebAuthnUnlockMetadata,
 } from '../types/ledger';
+import {
+  BackupValidationError,
+  validateBackupPayload,
+} from './backupValidation';
 
 export const PIN_CREDENTIAL_VERSION = 'v2';
 export const PIN_KDF_ALGORITHM = 'pbkdf2-sha256';
@@ -948,22 +952,17 @@ export async function decryptBackupPayload(
       key,
       new Uint8Array(ciphertext).buffer
     );
-    const parsed = JSON.parse(
-      new TextDecoder().decode(plainBuf)
-    ) as FullBackupPayload;
-    if (
-      !parsed ||
-      !Array.isArray(parsed.properties) ||
-      !Array.isArray(parsed.units)
-    ) {
-      throw new BackupCryptoError(
-        'invalid_format',
-        'Decrypted backup does not contain valid Amar Bari records.'
-      );
-    }
-    return parsed;
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as unknown;
+    return validateBackupPayload(parsed);
   } catch (err) {
     if (err instanceof BackupCryptoError) throw err;
+    if (err instanceof BackupValidationError) throw err;
+    if (err instanceof SyntaxError) {
+      throw new BackupValidationError({
+        code: 'invalid_json',
+        message: 'Decrypted backup does not contain valid JSON.',
+      });
+    }
     throw new BackupCryptoError(
       'wrong_password',
       'Wrong backup password or recovery key, or the backup file was tampered with.'

@@ -489,7 +489,7 @@ describe('Amar Bari Encryption at Rest & Access Enforcement', () => {
     });
     await putInStore('photos', {
       id: 'ph_rec',
-      dataUrl: 'data:image/jpeg;base64,TENANT_NID_PHOTO_DATA',
+      dataUrl: 'data:image/jpeg;base64,VGVuYW50TklEUGhvdG9EYXRh',
       sizeBytes: 2048,
       createdAt: '2026-02-01T00:00:00.000Z',
     });
@@ -507,7 +507,7 @@ describe('Amar Bari Encryption at Rest & Access Enforcement', () => {
       'Backup#Secret2026'
     );
     expect(JSON.stringify(backupEnvelope)).not.toContain('Backup#Secret2026');
-    expect(JSON.stringify(backupEnvelope)).not.toContain('TENANT_NID_PHOTO_DATA');
+    expect(JSON.stringify(backupEnvelope)).not.toContain('VGVuYW50TklEUGhvdG9EYXRh');
 
     // Simulate locked user who forgot local passphrase -> resets app -> sets new PIN -> restores backup
     clearActiveEncryptionKey();
@@ -527,7 +527,7 @@ describe('Amar Bari Encryption at Rest & Access Enforcement', () => {
     const recovered = await loadAllAppData();
     expect(recovered.properties[0]?.name).toBe('Meghna Tower');
     expect(recovered.tenants[0]?.nidNumber).toBe('1992888777666');
-    expect(recovered.photos[0]?.dataUrl).toContain('TENANT_NID_PHOTO_DATA');
+    expect(recovered.photos[0]?.dataUrl).toContain('VGVuYW50TklEUGhvdG9EYXRh');
 
     // Also verify existing <10 char credential hashes (e.g. legacy 6-char) can still verify for unlock/rotation
     const legacyHash = await hashLockSecret('valid10chr', 'passphrase');

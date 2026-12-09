@@ -14,6 +14,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import {
+  formatBackupValidationError,
   formatBytesLabel,
   formatDateTimeDDMMYYYY,
   formatNumber,
@@ -32,6 +33,7 @@ import {
   generateBackupRecoveryKey,
   verifyLockSecretCredential,
 } from '../utils/security';
+import { BackupValidationError } from '../utils/backupValidation';
 import { ConfirmDialog } from './ConfirmDialog';
 
 type ExportAuthMode = 'app_secret' | 'password' | 'recovery_key';
@@ -228,7 +230,9 @@ export const BackupCryptoModal: React.FC<BackupCryptoModalProps> = (props) => {
       setDecryptSecret('');
       await props.onDecrypted(decrypted);
     } catch (err) {
-      if (err instanceof BackupCryptoError) {
+      if (err instanceof BackupValidationError) {
+        setErrorMsg(formatBackupValidationError(err, lang));
+      } else if (err instanceof BackupCryptoError) {
         if (err.reason === 'wrong_password') {
           setErrorMsg(t(lang, 'wrongBackupSecret'));
         } else if (err.reason === 'crypto_unavailable') {

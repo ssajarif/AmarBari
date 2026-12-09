@@ -206,6 +206,14 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({
                 <span>{formatTaka(ledger.carryIn, banglaNumerals)}</span>
               </div>
             )}
+            {ledger.carryIn < 0 && (
+              <div className="flex justify-between">
+                <span>{t(lang, 'advanceCredit')}</span>
+                <span>
+                  - {formatTaka(Math.abs(ledger.carryIn), banglaNumerals)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between font-bold">
               <span>{t(lang, 'totalDue')}</span>
               <span>{formatTaka(ledger.effectiveDue, banglaNumerals)}</span>
@@ -215,6 +223,14 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({
             <span>{lang === 'bn' ? 'এই রসিদে জমা' : 'Paid in This Receipt'}</span>
             <span>{formatTaka(payment.amount, banglaNumerals)}</span>
           </div>
+          {ledger.payments.length > 1 && (
+            <div className="flex justify-between text-base">
+              <span>{t(lang, 'totalPaidThisMonthLabel')}</span>
+              <span className="font-bold">
+                {formatTaka(ledger.paidThisMonth, banglaNumerals)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-base font-bold">
             <span>
               {ledger.advanceEnding > 0

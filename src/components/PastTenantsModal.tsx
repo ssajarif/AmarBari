@@ -15,6 +15,7 @@ import {
   formatTaka,
   t,
 } from '../i18n/translations';
+import { toIntTaka } from '../engine/ledgerEngine';
 import { PhotoLightboxModal } from './PhotoPicker';
 
 interface PastTenantsModalProps {
@@ -110,7 +111,7 @@ export const PastTenantsModal: React.FC<PastTenantsModalProps> = ({
                 .filter((p) => p.leaseId === lease.id)
                 .sort((a, b) => b.date.localeCompare(a.date));
               const totalPaid = leasePayments.reduce(
-                (sum, p) => sum + p.amount,
+                (sum, p) => sum + toIntTaka(p.amount),
                 0
               );
               const showNid = revealedNidLeases.has(lease.id);

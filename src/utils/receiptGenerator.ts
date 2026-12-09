@@ -1,3 +1,4 @@
+import { getTodayDateKey, toNonNegativeIntTaka } from '../engine/ledgerEngine';
 import type {
   Language,
   MonthlyUnitLedger,
@@ -23,12 +24,12 @@ export function getNonZeroBreakdownLines(
   lang: Language
 ): BillBreakdownLine[] {
   const entries: Array<[keyof TermsBreakdown, string, number]> = [
-    ['rent', t(lang, 'rent'), Math.round(terms.rent || 0)],
-    ['water', t(lang, 'water'), Math.round(terms.water || 0)],
-    ['electricity', t(lang, 'electricity'), Math.round(terms.electricity || 0)],
-    ['gas', t(lang, 'gas'), Math.round(terms.gas || 0)],
-    ['cleaner', t(lang, 'cleaner'), Math.round(terms.cleaner || 0)],
-    ['others', t(lang, 'others'), Math.round(terms.others || 0)],
+    ['rent', t(lang, 'rent'), toNonNegativeIntTaka(terms.rent)],
+    ['water', t(lang, 'water'), toNonNegativeIntTaka(terms.water)],
+    ['electricity', t(lang, 'electricity'), toNonNegativeIntTaka(terms.electricity)],
+    ['gas', t(lang, 'gas'), toNonNegativeIntTaka(terms.gas)],
+    ['cleaner', t(lang, 'cleaner'), toNonNegativeIntTaka(terms.cleaner)],
+    ['others', t(lang, 'others'), toNonNegativeIntTaka(terms.others)],
   ];
 
   return entries
@@ -71,6 +72,11 @@ export function buildReceiptTextSummary(params: {
         ? `${t(lang, 'advanceCredit')}: -${formatTaka(Math.abs(ledger.carryIn), banglaNumerals)}`
         : '';
 
+  const hasMultiplePayments = ledger.payments.length > 1;
+  const totalPaidMonthLine = hasMultiplePayments
+    ? `${t(lang, 'totalPaidThisMonthLabel')}: ${formatTaka(ledger.paidThisMonth, banglaNumerals)}`
+    : '';
+
   if (lang === 'bn') {
     return [
       `*${property.name}*`,
@@ -83,6 +89,7 @@ export function buildReceiptTextSummary(params: {
       carryLine,
       `${t(lang, 'totalDue')}: ${formatTaka(ledger.effectiveDue, banglaNumerals)}`,
       `*জমা: ${paidAmt}*`,
+      totalPaidMonthLine,
       `${remainingStr}`,
       payment.note ? `নোট: ${payment.note}` : '',
     ]
@@ -101,6 +108,7 @@ export function buildReceiptTextSummary(params: {
     carryLine,
     `${t(lang, 'totalDue')}: ${formatTaka(ledger.effectiveDue, banglaNumerals)}`,
     `*Amount Paid: ${paidAmt}*`,
+    totalPaidMonthLine,
     `${remainingStr}`,
     payment.note ? `Note: ${payment.note}` : '',
   ]
@@ -119,12 +127,14 @@ export async function renderReceiptPng(params: {
 
   const breakdown = getNonZeroBreakdownLines(ledger.terms, lang);
   const hasCarry = ledger.carryIn !== 0;
+  const hasMultiplePayments = ledger.payments.length > 1;
   const hasNote = !!payment.note;
 
   // Dynamic height calculation so all non-zero breakdown items fit comfortably
   const breakdownBlockHeight =
     breakdown.length > 0 ? 44 + breakdown.length * 42 + 18 : 0;
-  const extraRowsHeight = (hasCarry ? 48 : 0) + (hasNote ? 48 : 0);
+  const extraRowsHeight =
+    (hasCarry ? 48 : 0) + (hasMultiplePayments ? 48 : 0) + (hasNote ? 48 : 0);
   const width = 900;
   const height = Math.max(
     980,
@@ -295,6 +305,12 @@ export async function renderReceiptPng(params: {
   ctx.textAlign = 'left';
 
   y += 102;
+  if (hasMultiplePayments) {
+    drawRow(
+      t(lang, 'totalPaidThisMonthLabel'),
+      formatTaka(ledger.paidThisMonth, banglaNumerals)
+    );
+  }
   if (ledger.advanceEnding > 0) {
     drawRow(
       t(lang, 'advanceCarried'),
@@ -317,7 +333,7 @@ export async function renderReceiptPng(params: {
   ctx.fillStyle = '#44403C';
   ctx.font = '600 19px "Plus Jakarta Sans", "Noto Sans Bengali", sans-serif';
   ctx.fillText(
-    `${t(lang, 'appName')} · ${formatDateDDMMYYYY(new Date().toISOString().slice(0, 10), banglaNumerals)}`,
+    `${t(lang, 'appName')} · ${formatDateDDMMYYYY(getTodayDateKey(), banglaNumerals)}`,
     left,
     height - 70
   );

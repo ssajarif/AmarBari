@@ -25,6 +25,12 @@ import {
   parseEncryptionMetadata,
   parseStoredPinCredential,
 } from '../utils/security';
+import {
+  validateBackupPayload,
+  type BackupRecordCounts,
+} from '../utils/backupValidation';
+
+export type { BackupRecordCounts } from '../utils/backupValidation';
 
 const DB_NAME = 'amar-bari-db';
 const DB_VERSION = 3;
@@ -598,6 +604,7 @@ export interface BackupPayloadMetadata {
   includesPhotos: boolean;
   photoCount: number;
   estimatedBytes: number;
+  counts: BackupRecordCounts;
 }
 
 export function inspectBackupPayload(
@@ -621,6 +628,22 @@ export function inspectBackupPayload(
     includesPhotos,
     photoCount,
     estimatedBytes,
+    counts: {
+      properties: Array.isArray(payload.properties)
+        ? payload.properties.length
+        : 0,
+      units: Array.isArray(payload.units) ? payload.units.length : 0,
+      tenants: Array.isArray(payload.tenants) ? payload.tenants.length : 0,
+      leases: Array.isArray(payload.leases) ? payload.leases.length : 0,
+      termsHistory: Array.isArray(payload.termsHistory)
+        ? payload.termsHistory.length
+        : 0,
+      monthlyCharges: Array.isArray(payload.monthlyCharges)
+        ? payload.monthlyCharges.length
+        : 0,
+      payments: Array.isArray(payload.payments) ? payload.payments.length : 0,
+      photos: photoCount,
+    },
   };
 }
 
@@ -723,15 +746,12 @@ export async function restoreFromBackupPayload(
   preserveSecuritySettings = true,
   options?: RestoreBackupOptions
 ): Promise<void> {
-  if (
-    !payload ||
-    !Array.isArray(payload.properties) ||
-    !Array.isArray(payload.units)
-  ) {
-    throw new Error('Invalid backup payload structure.');
-  }
+  // Enforce fail-closed lock/init check first so locked callers never leak validation hints
   const currentSettings = await loadSettings();
-  const firstPropId = payload.properties?.[0]?.id || null;
+
+  // Strictly validate complete backup payload BEFORE touching any IndexedDB stores
+  const validated = validateBackupPayload(payload);
+  const firstPropId = validated.properties[0]?.id || null;
 
   const restoredSettings: AppSettings = {
     ...DEFAULT_SETTINGS,
@@ -752,25 +772,25 @@ export async function restoreFromBackupPayload(
           webauthnMeta: currentSettings.webauthnMeta ?? null,
           autoLockMinutes: currentSettings.autoLockMinutes,
         }),
-    language: payload.settings?.language || currentSettings.language,
+    language: validated.settings?.language || currentSettings.language,
     banglaNumerals:
-      payload.settings?.banglaNumerals ?? currentSettings.banglaNumerals,
-    themeMode: payload.settings?.themeMode || currentSettings.themeMode,
-    highContrast: payload.settings?.highContrast ?? currentSettings.highContrast,
-    gridColumns: payload.settings?.gridColumns || currentSettings.gridColumns,
-    activePropertyId: payload.settings?.activePropertyId || firstPropId,
-    setupCompleted: (payload.properties?.length || 0) > 0,
+      validated.settings?.banglaNumerals ?? currentSettings.banglaNumerals,
+    themeMode: validated.settings?.themeMode || currentSettings.themeMode,
+    highContrast: validated.settings?.highContrast ?? currentSettings.highContrast,
+    gridColumns: validated.settings?.gridColumns || currentSettings.gridColumns,
+    activePropertyId: validated.settings?.activePropertyId || firstPropId,
+    setupCompleted: validated.properties.length > 0,
     firstDataCreatedAt:
       currentSettings.firstDataCreatedAt || new Date().toISOString(),
   };
 
   const { publicPart, protectedPart } = splitAppSettings(restoredSettings);
   const backupIncludesPhotos =
-    typeof payload.includesPhotos === 'boolean'
-      ? payload.includesPhotos
-      : Array.isArray(payload.photos);
+    typeof validated.includesPhotos === 'boolean'
+      ? validated.includesPhotos
+      : Array.isArray(validated.photos);
 
-  // Encrypt all restored collections OUTSIDE IndexedDB transaction first
+  // Encrypt all validated collections OUTSIDE IndexedDB transaction first
   const [
     propEnvs,
     unitEnvs,
@@ -783,37 +803,33 @@ export async function restoreFromBackupPayload(
     metaEnv,
   ] = await Promise.all([
     Promise.all(
-      (payload.properties || []).map((p) =>
-        encryptSensitiveRecord('properties', p)
-      )
+      validated.properties.map((p) => encryptSensitiveRecord('properties', p))
     ),
     Promise.all(
-      (payload.units || []).map((u) => encryptSensitiveRecord('units', u))
+      validated.units.map((u) => encryptSensitiveRecord('units', u))
     ),
     Promise.all(
-      (payload.tenants || []).map((t) => encryptSensitiveRecord('tenants', t))
+      validated.tenants.map((t) => encryptSensitiveRecord('tenants', t))
     ),
     Promise.all(
-      (payload.leases || []).map((l) => encryptSensitiveRecord('leases', l))
+      validated.leases.map((l) => encryptSensitiveRecord('leases', l))
     ),
     Promise.all(
-      (payload.termsHistory || []).map((th) =>
+      validated.termsHistory.map((th) =>
         encryptSensitiveRecord('termsHistory', th)
       )
     ),
     Promise.all(
-      (payload.monthlyCharges || []).map((mc) =>
+      validated.monthlyCharges.map((mc) =>
         encryptSensitiveRecord('monthlyCharges', mc)
       )
     ),
     Promise.all(
-      (payload.payments || []).map((pay) =>
-        encryptSensitiveRecord('payments', pay)
-      )
+      validated.payments.map((pay) => encryptSensitiveRecord('payments', pay))
     ),
     backupIncludesPhotos
       ? Promise.all(
-          (payload.photos || []).map((ph) =>
+          (validated.photos || []).map((ph) =>
             encryptSensitiveRecord('photos', ph)
           )
         )

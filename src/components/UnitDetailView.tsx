@@ -12,10 +12,10 @@ import {
   Wallet,
 } from 'lucide-react';
 import {
-  getCurrentMonthKey,
   getTodayDateKey,
   sumTerms,
   toIntTaka,
+  toNonNegativeIntTaka,
 } from '../engine/ledgerEngine';
 import type {
   Language,
@@ -93,7 +93,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   const [showChangeTerms, setShowChangeTerms] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<PhotoAsset | null>(null);
 
-  const [effectiveMonth, setEffectiveMonth] = useState(getCurrentMonthKey());
+  const [effectiveMonth, setEffectiveMonth] = useState(ledger.month);
   const [rent, setRent] = useState(String(terms.rent));
   const [water, setWater] = useState(String(terms.water));
   const [electricity, setElectricity] = useState(String(terms.electricity));
@@ -104,7 +104,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
 
   const handleToggleChangeTerms = () => {
     if (!showChangeTerms) {
-      setEffectiveMonth(getCurrentMonthKey());
+      setEffectiveMonth(ledger.month);
       setRent(String(terms.rent));
       setWater(String(terms.water));
       setElectricity(String(terms.electricity));
@@ -126,6 +126,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   );
   const [depositReturnDate, setDepositReturnDate] = useState(getTodayDateKey());
   const [depositNote, setDepositNote] = useState('');
+  const [closeLeaseError, setCloseLeaseError] = useState('');
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [closingLease, setClosingLease] = useState(false);
 
@@ -141,17 +142,34 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     setSavingTerms(true);
     try {
       await onSaveNewTerms(lease.id, effectiveMonth, {
-        rent: toIntTaka(rent),
-        water: toIntTaka(water),
-        electricity: toIntTaka(electricity),
-        gas: toIntTaka(gas),
-        cleaner: toIntTaka(cleaner),
-        others: toIntTaka(others),
+        rent: toNonNegativeIntTaka(rent),
+        water: toNonNegativeIntTaka(water),
+        electricity: toNonNegativeIntTaka(electricity),
+        gas: toNonNegativeIntTaka(gas),
+        cleaner: toNonNegativeIntTaka(cleaner),
+        others: toNonNegativeIntTaka(others),
       });
       setShowChangeTerms(false);
     } finally {
       setSavingTerms(false);
     }
+  };
+
+  const handleRequestCloseLease = () => {
+    const resolvedMoveOut = moveOutDate || getTodayDateKey();
+    if (resolvedMoveOut < lease.startDate) {
+      setCloseLeaseError(t(lang, 'invalidMoveOutBeforeStart'));
+      return;
+    }
+    if (depositStatus !== 'held') {
+      const returnedVal = toIntTaka(depositReturnedAmount);
+      if (returnedVal < 0 || returnedVal > toNonNegativeIntTaka(lease.depositAmount)) {
+        setCloseLeaseError(t(lang, 'depositReturnedExceedsDeposit'));
+        return;
+      }
+    }
+    setCloseLeaseError('');
+    setConfirmCloseOpen(true);
   };
 
   return (
@@ -580,6 +598,12 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
 
       {/* Past Tenants & Close Lease Actions */}
       <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
+        {lease.status === 'closed' && (
+          <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-base font-semibold text-[var(--text-secondary)]">
+            {t(lang, 'closedLeaseReadOnlyNotice')}
+          </p>
+        )}
+
         <div className="flex flex-wrap gap-3 justify-between">
           <button
             type="button"
@@ -593,22 +617,61 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowCloseLease(!showCloseLease)}
-            className="min-h-[56px] px-5 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-bold text-lg flex items-center gap-2"
-          >
-            <DoorClosed className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>{t(lang, 'closeLeaseBtn')}</span>
-          </button>
+          {lease.status === 'active' && (
+            <button
+              type="button"
+              onClick={() => {
+                setCloseLeaseError('');
+                setShowCloseLease(!showCloseLease);
+              }}
+              className="min-h-[56px] px-5 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] font-bold text-lg flex items-center gap-2"
+            >
+              <DoorClosed className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'closeLeaseBtn')}</span>
+            </button>
+          )}
         </div>
 
-        {showCloseLease && (
+        {lease.status === 'active' && showCloseLease && (
           <div className="p-4 sm:p-5 rounded-xl border-2 border-[var(--status-unpaid-border)] bg-[var(--bg-subtle)] space-y-4">
             <h4 className="text-xl font-bold">{t(lang, 'closeLeaseTitle')}</h4>
             <p className="text-base text-[var(--text-secondary)]">
               {t(lang, 'closeLeaseExplain')}
             </p>
+
+            {(ledger.remainingDue > 0 || ledger.advanceEnding > 0) && (
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 flex items-center justify-between text-base font-bold">
+                <span>
+                  {formatMonthLabel(ledger.month, lang, banglaNumerals)} ·{' '}
+                  {ledger.advanceEnding > 0
+                    ? t(lang, 'advanceCarried')
+                    : t(lang, 'remainingAmount')}
+                </span>
+                <span
+                  className={`tabular-nums ${
+                    ledger.remainingDue > 0
+                      ? 'text-[var(--status-unpaid-text)]'
+                      : 'text-[var(--status-paid-text)]'
+                  }`}
+                >
+                  {formatTaka(
+                    ledger.advanceEnding > 0
+                      ? ledger.advanceEnding
+                      : ledger.remainingDue,
+                    banglaNumerals
+                  )}
+                </span>
+              </div>
+            )}
+
+            {closeLeaseError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3.5 font-bold text-base"
+              >
+                {closeLeaseError}
+              </div>
+            )}
 
             <div>
               <label className="block text-base font-bold mb-1">
@@ -623,10 +686,13 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-base font-bold mb-2">
+              <label className="block text-base font-bold mb-1">
                 {t(lang, 'depositSettlementLabel')} (
                 {formatTaka(lease.depositAmount, banglaNumerals)})
               </label>
+              <p className="text-sm text-[var(--text-secondary)] mb-2">
+                {t(lang, 'depositSettledNote')}
+              </p>
               <div className="grid grid-cols-1 gap-2">
                 {(
                   [
@@ -640,6 +706,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                     type="button"
                     onClick={() => {
                       setDepositStatus(val);
+                      setCloseLeaseError('');
                       if (val === 'returned') {
                         setDepositReturnedAmount(
                           String(lease.depositAmount || 0)
@@ -670,6 +737,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                     type="number"
                     inputMode="numeric"
                     min={0}
+                    max={Math.max(0, lease.depositAmount)}
                     step={1}
                     value={depositReturnedAmount}
                     onChange={(e) => setDepositReturnedAmount(e.target.value)}
@@ -714,7 +782,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               <button
                 type="button"
                 disabled={closingLease}
-                onClick={() => setConfirmCloseOpen(true)}
+                onClick={handleRequestCloseLease}
                 className="flex-1 min-h-[56px] px-5 rounded-xl bg-[var(--status-unpaid-border)] text-white font-bold text-lg"
               >
                 {t(lang, 'closeLeaseBtn')}
@@ -740,7 +808,10 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             depositReturnedAmount:
               depositStatus === 'held'
                 ? 0
-                : toIntTaka(depositReturnedAmount),
+                : Math.min(
+                    toNonNegativeIntTaka(lease.depositAmount),
+                    toNonNegativeIntTaka(depositReturnedAmount)
+                  ),
             depositReturnDate:
               depositStatus === 'held' ? undefined : depositReturnDate,
             depositNote: depositNote.trim() || undefined,

@@ -1,4 +1,9 @@
 import type { Language } from '../types/ledger';
+import {
+  BackupValidationError,
+  type BackupRecordCounts,
+  type BackupValidationErrorCode,
+} from '../utils/backupValidation';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
@@ -452,7 +457,24 @@ export const STRINGS = {
     backupEncryptedBadge: 'AES-256-GCM Encrypted',
     restoreKeepExistingPhotosNotice: 'This backup does not contain photos. Your {count} existing photos on this device will be kept safely unless you choose to delete them below.',
     restoreDeleteExistingPhotosCheckbox: 'Also delete existing photos stored on this device',
+    restorePhotosWillReplaceNotice: 'This backup contains {incoming} photos, which will replace the {existing} existing photos on this device.',
+    backupContentsSummaryLabel: 'Will restore from backup',
+    deviceWillBeReplacedLabel: 'Currently on device (will be replaced)',
+    backupSummaryLine: '{properties} buildings · {units} units · {tenants} tenants · {leases} leases · {payments} payments · {photos} photos',
     restoreFailedError: 'Could not restore this backup. Your previous local data was kept unchanged.',
+    backupErrFileTooLarge: 'This backup file is too large (maximum allowed size is 25 MB).',
+    backupErrInvalidJson: 'This file is not readable JSON or is corrupted.',
+    backupErrInvalidFormat: 'This file is not a valid Amar Bari backup format.',
+    backupErrUnsupportedVersion: 'This backup version is not supported by this app.',
+    backupErrMissingSection: 'This backup is incomplete (missing required building, unit, or ledger records).',
+    backupErrTooManyRecords: 'This backup contains more records than allowed.',
+    backupErrDuplicateId: 'This backup contains duplicate record IDs and cannot be restored safely.',
+    backupErrInvalidRecord: 'One or more records in this backup have missing or invalid fields.',
+    backupErrInvalidDate: 'This backup contains an invalid calendar date or month.',
+    backupErrInvalidAmount: 'This backup contains an invalid or negative payment or bill amount.',
+    backupErrInvalidReference: 'This backup has broken links between buildings, units, tenants, leases, payments, or photos.',
+    backupErrInvalidPhoto: 'A photo in this backup has an unsupported or invalid image format.',
+    backupErrPhotoTooLarge: 'A photo in this backup exceeds the 2 MB single-photo size limit.',
 
     // Incomplete / Corrupt Encryption State
     incompleteDbTitle: 'Device Encryption Not Complete',
@@ -607,6 +629,15 @@ export const STRINGS = {
     yearlySummaryTitle: 'Yearly Summary Report',
     monthlySummaryTitle: 'Monthly Summary Report',
     photosCountLabel: 'photos',
+    upcomingMonthTag: 'Upcoming',
+    noMonthsRecordedYet: 'No months due or collected for this year yet.',
+    totalPaidThisMonthLabel: 'Total Paid This Month',
+    closedLeaseReadOnlyNotice: 'This lease is closed (past tenant). Balances are shown for record view only.',
+    invalidEndDateBeforeStart: 'Lease end date cannot be earlier than start date.',
+    invalidMoveOutBeforeStart: 'Move-out date cannot be earlier than lease start date.',
+    depositReturnedExceedsDeposit: 'Returned amount cannot exceed the collected security deposit.',
+    depositSettledNote: 'Note: Deposit settlement is recorded separately from monthly rent income.',
+    duplicateActiveLeaseError: 'This unit already has an active tenant lease. Close the active lease first.',
   },
   bn: {
     appName: 'আমার বাড়ি',
@@ -886,7 +917,24 @@ export const STRINGS = {
     backupEncryptedBadge: 'AES-256-GCM এনক্রিপ্টেড',
     restoreKeepExistingPhotosNotice: 'এই ব্যাকআপে কোনো ছবি নেই। নিচে আলাদাভাবে নির্বাচন না করলে আপনার ফোনে থাকা বর্তমান {count}টি ছবি নিরাপদে রাখা হবে।',
     restoreDeleteExistingPhotosCheckbox: 'এই ডিভাইসে থাকা পুরনো ছবিগুলোও মুছে ফেলুন',
+    restorePhotosWillReplaceNotice: 'এই ব্যাকআপে {incoming}টি ছবি আছে, যা আপনার ফোনে থাকা বর্তমান {existing}টি ছবির বদলে বসবে।',
+    backupContentsSummaryLabel: 'ব্যাকআপ থেকে যা ফিরিয়ে আনা হবে',
+    deviceWillBeReplacedLabel: 'ডিভাইসে বর্তমানে যা আছে (বদলে যাবে)',
+    backupSummaryLine: '{properties}টি বাড়ি · {units}টি ইউনিট · {tenants}জন ভাড়াটিয়া · {leases}টি চুক্তি · {payments}টি জমা · {photos}টি ছবি',
     restoreFailedError: 'এই ব্যাকআপটি রিস্টোর করা যায়নি। আপনার ফোনের আগের তথ্য অপরিবর্তিত রাখা হয়েছে।',
+    backupErrFileTooLarge: 'এই ব্যাকআপ ফাইলটি অনেক বড় (সর্বোচ্চ ২৫ MB অনুমোদিত)।',
+    backupErrInvalidJson: 'এই ফাইলটি সঠিক JSON নয় বা নষ্ট হয়ে গেছে।',
+    backupErrInvalidFormat: 'এই ফাইলটি সঠিক আমার বাড়ি ব্যাকআপ ফরম্যাটে নেই।',
+    backupErrUnsupportedVersion: 'এই ব্যাকআপ সংস্করণটি এই অ্যাপে সমর্থিত নয়।',
+    backupErrMissingSection: 'এই ব্যাকআপটি অসম্পূর্ণ (বাড়ি, ইউনিট বা হিসাবের প্রয়োজনীয় অংশ নেই)।',
+    backupErrTooManyRecords: 'এই ব্যাকআপে অনুমোদিত সীমার চেয়ে বেশি রেকর্ড রয়েছে।',
+    backupErrDuplicateId: 'এই ব্যাকআপে একই আইডির একাধিক রেকর্ড থাকায় নিরাপদে রিস্টোর করা যাচ্ছে না।',
+    backupErrInvalidRecord: 'এই ব্যাকআপে এক বা একাধিক রেকর্ডের তথ্য অসম্পূর্ণ বা ভুল।',
+    backupErrInvalidDate: 'এই ব্যাকআপে একটি ভুল তারিখ বা মাস রয়েছে।',
+    backupErrInvalidAmount: 'এই ব্যাকআপে ভুল বা ঋণাত্মক টাকার পরিমাণ রয়েছে।',
+    backupErrInvalidReference: 'এই ব্যাকআপে বাড়ি, ইউনিট, ভাড়াটিয়া, পেমেন্ট বা ছবির সংযোগে অসঙ্গতি রয়েছে।',
+    backupErrInvalidPhoto: 'এই ব্যাকআপের একটি ছবি সমর্থিত বা সঠিক ইমেজ ফরম্যাটে নেই।',
+    backupErrPhotoTooLarge: 'এই ব্যাকআপের একটি ছবি সর্বোচ্চ ২ MB সীমা ছাড়িয়ে গেছে।',
 
     incompleteDbTitle: 'ডিভাইস এনক্রিপশন সম্পন্ন হয়নি',
     incompleteDbBody: 'সঠিক এনক্রিপশন সেটআপ ছাড়া আগের তথ্য পাওয়া গেছে। ভাড়াটিয়ার NID, ছবি ও আর্থিক তথ্য সুরক্ষিত রাখতে অ্যাপ আনএনক্রিপ্টেড তথ্য খুলবে না।',
@@ -1032,6 +1080,15 @@ export const STRINGS = {
     yearlySummaryTitle: 'বার্ষিক সারসংক্ষেপ রিপোর্ট',
     monthlySummaryTitle: 'মাসিক সারসংক্ষেপ রিপোর্ট',
     photosCountLabel: 'টি ছবি',
+    upcomingMonthTag: 'আসন্ন',
+    noMonthsRecordedYet: 'এই বছরের জন্য এখনো কোনো মাসিক হিসাব বা আদায় নেই।',
+    totalPaidThisMonthLabel: 'এই মাসে মোট জমা',
+    closedLeaseReadOnlyNotice: 'এই ভাড়ার চুক্তিটি সমাপ্ত (পুরনো ভাড়াটিয়া)। তথ্য শুধু দেখার জন্য।',
+    invalidEndDateBeforeStart: 'চুক্তি শেষের তারিখ শুরুর তারিখের আগে হতে পারবে না।',
+    invalidMoveOutBeforeStart: 'বাসা ছাড়ার তারিখ ভাড়া শুরুর তারিখের আগে হতে পারবে না।',
+    depositReturnedExceedsDeposit: 'ফেরত দেওয়া টাকা জমা নেওয়া জামানতের চেয়ে বেশি হতে পারবে না।',
+    depositSettledNote: 'নোট: জামানতের হিসাব মাসিক ভাড়ার আয় থেকে আলাদাভাবে সংরক্ষিত হয়।',
+    duplicateActiveLeaseError: 'এই ইউনিটে ইতিমধ্যেই একজন বর্তমান ভাড়াটিয়া আছেন। নতুন ভাড়াটিয়া যোগ করার আগে বর্তমান চুক্তিটি সমাপ্ত করুন।',
   },
 } as const;
 
@@ -1039,4 +1096,52 @@ export type TranslationKeys = keyof typeof STRINGS.en;
 
 export function t(lang: Language, key: TranslationKeys): string {
   return STRINGS[lang][key] || STRINGS.en[key];
+}
+
+const VALIDATION_CODE_TO_KEY: Record<BackupValidationErrorCode, TranslationKeys> = {
+  file_too_large: 'backupErrFileTooLarge',
+  invalid_json: 'backupErrInvalidJson',
+  invalid_format: 'backupErrInvalidFormat',
+  unsupported_version: 'backupErrUnsupportedVersion',
+  missing_required_section: 'backupErrMissingSection',
+  too_many_records: 'backupErrTooManyRecords',
+  duplicate_id: 'backupErrDuplicateId',
+  invalid_record: 'backupErrInvalidRecord',
+  invalid_date: 'backupErrInvalidDate',
+  invalid_amount: 'backupErrInvalidAmount',
+  invalid_reference: 'backupErrInvalidReference',
+  invalid_photo: 'backupErrInvalidPhoto',
+  photo_too_large: 'backupErrPhotoTooLarge',
+};
+
+export function formatBackupValidationError(
+  err: unknown,
+  lang: Language,
+  fallbackKey: TranslationKeys = 'invalidBackupFile'
+): string {
+  if (err instanceof BackupValidationError) {
+    const base = t(lang, VALIDATION_CODE_TO_KEY[err.code] || fallbackKey);
+    const context = err.store
+      ? ` (${err.store}${err.recordId ? ` #${err.recordId}` : ''})`
+      : '';
+    return `${base}${context}`;
+  }
+  if (err instanceof SyntaxError) {
+    return t(lang, 'backupErrInvalidJson');
+  }
+  return t(lang, fallbackKey);
+}
+
+export function formatBackupCountsSummary(
+  counts: BackupRecordCounts,
+  lang: Language,
+  banglaNumerals: boolean
+): string {
+  return t(lang, 'backupSummaryLine')
+    .replace('{properties}', formatNumber(counts.properties, banglaNumerals))
+    .replace('{units}', formatNumber(counts.units, banglaNumerals))
+    .replace('{tenants}', formatNumber(counts.tenants, banglaNumerals))
+    .replace('{leases}', formatNumber(counts.leases, banglaNumerals))
+    .replace('{payments}', formatNumber(counts.payments, banglaNumerals))
+    .replace('{photos}', formatNumber(counts.photos, banglaNumerals));
 }

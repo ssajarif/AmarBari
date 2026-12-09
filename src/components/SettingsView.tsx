@@ -30,6 +30,8 @@ import type {
   Unit,
 } from '../types/ledger';
 import {
+  formatBackupCountsSummary,
+  formatBackupValidationError,
   formatBytesLabel,
   formatDateTimeDDMMYYYY,
   formatNumber,
@@ -37,8 +39,14 @@ import {
 } from '../i18n/translations';
 import {
   inspectBackupPayload,
+  type BackupRecordCounts,
   type RestoreBackupOptions,
 } from '../db/indexedDb';
+import {
+  BackupValidationError,
+  validateBackupFileSize,
+  validateBackupPayload,
+} from '../utils/backupValidation';
 import {
   checkWebAuthnCapabilities,
   isEncryptedBackupEnvelope,
@@ -60,6 +68,7 @@ interface SettingsViewProps {
   snapshots: DataSnapshot[];
   photoCount?: number;
   photosSizeBytes?: number;
+  existingCounts?: BackupRecordCounts;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onUpdateLockSecret: (params: {
     currentSecret: string;
@@ -97,6 +106,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   snapshots,
   photoCount = 0,
   photosSizeBytes = 0,
+  existingCounts,
   onUpdateSettings,
   onUpdateLockSecret,
   onEnableWebAuthnUnlock,
@@ -285,6 +295,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const currentDeviceCounts: BackupRecordCounts = existingCounts ?? {
+    properties: properties.length,
+    units: allUnits.length,
+    tenants: 0,
+    leases: 0,
+    termsHistory: 0,
+    monthlyCharges: 0,
+    payments: 0,
+    photos: photoCount,
+  };
+
   const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -292,26 +313,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setErrorBanner('');
     setStatusBanner('');
     try {
+      validateBackupFileSize(file.size);
       const text = await file.text();
+      validateBackupFileSize(new TextEncoder().encode(text).byteLength);
       const parsed = JSON.parse(text) as unknown;
       if (isEncryptedBackupEnvelope(parsed)) {
         setPendingEncryptedSizeBytes(file.size > 0 ? file.size : undefined);
         setPendingEncryptedImport(parsed);
         return;
       }
-      const plain = parsed as FullBackupPayload;
-      if (
-        !plain ||
-        !Array.isArray(plain.properties) ||
-        !Array.isArray(plain.units)
-      ) {
-        setErrorBanner(t(lang, 'invalidBackupFile'));
-        return;
-      }
+      const validated = validateBackupPayload(parsed);
       setClearPhotosOnImport(false);
-      setPendingImport(plain);
-    } catch {
-      setErrorBanner(t(lang, 'invalidBackupFile'));
+      setPendingImport(validated);
+    } catch (err) {
+      setErrorBanner(
+        formatBackupValidationError(err, lang, 'invalidBackupFile')
+      );
     }
   };
 
@@ -325,6 +342,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     Boolean(pendingImportMeta) &&
     !pendingImportMeta!.includesPhotos &&
     photoCount > 0;
+  const warnImportReplacePhotos =
+    Boolean(pendingImportMeta) &&
+    pendingImportMeta!.includesPhotos &&
+    photoCount > 0;
 
   const pendingSnapshotMeta = pendingSnapshot
     ? inspectBackupPayload(pendingSnapshot.payload)
@@ -335,6 +356,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const warnSnapshotPhotos =
     Boolean(pendingSnapshotMeta) &&
     !pendingSnapshotMeta!.includesPhotos &&
+    photoCount > 0;
+  const warnSnapshotReplacePhotos =
+    Boolean(pendingSnapshotMeta) &&
+    pendingSnapshotMeta!.includesPhotos &&
     photoCount > 0;
 
   return (
@@ -1127,6 +1152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           secretKind={currentKind}
           existingPhotoCount={photoCount}
           existingPhotosSizeBytes={photosSizeBytes}
+          existingCounts={currentDeviceCounts}
           onDriveBackupSaved={(iso) =>
             onUpdateSettings({ lastDriveBackupAt: iso })
           }
@@ -1261,6 +1287,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )
                     : t(lang, 'backupPhotosExcluded'),
                 },
+                {
+                  label: t(lang, 'backupContentsSummaryLabel'),
+                  value: formatBackupCountsSummary(
+                    pendingImportMeta.counts,
+                    lang,
+                    bn
+                  ),
+                },
+                {
+                  label: t(lang, 'deviceWillBeReplacedLabel'),
+                  value: formatBackupCountsSummary(
+                    currentDeviceCounts,
+                    lang,
+                    bn
+                  ),
+                },
               ]
             : undefined
         }
@@ -1270,7 +1312,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 '{count}',
                 formatNumber(photoCount, bn)
               )
-            : undefined
+            : warnImportReplacePhotos && pendingImportMeta
+              ? t(lang, 'restorePhotosWillReplaceNotice')
+                  .replace(
+                    '{incoming}',
+                    formatNumber(pendingImportMeta.photoCount, bn)
+                  )
+                  .replace('{existing}', formatNumber(photoCount, bn))
+              : undefined
         }
         checkboxOption={
           warnImportPhotos
@@ -1297,7 +1346,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             clearExistingPhotosIfMissing: clearPhotos,
           })
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
-            .catch(() => setErrorBanner(t(lang, 'restoreFailedError')));
+            .catch((err) =>
+              setErrorBanner(
+                err instanceof BackupValidationError
+                  ? formatBackupValidationError(err, lang, 'restoreFailedError')
+                  : t(lang, 'restoreFailedError')
+              )
+            );
         }}
       />
 
@@ -1339,6 +1394,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )
                     : t(lang, 'backupPhotosExcluded'),
                 },
+                {
+                  label: t(lang, 'backupContentsSummaryLabel'),
+                  value: formatBackupCountsSummary(
+                    pendingSnapshotMeta.counts,
+                    lang,
+                    bn
+                  ),
+                },
+                {
+                  label: t(lang, 'deviceWillBeReplacedLabel'),
+                  value: formatBackupCountsSummary(
+                    currentDeviceCounts,
+                    lang,
+                    bn
+                  ),
+                },
               ]
             : undefined
         }
@@ -1348,7 +1419,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 '{count}',
                 formatNumber(photoCount, bn)
               )
-            : undefined
+            : warnSnapshotReplacePhotos && pendingSnapshotMeta
+              ? t(lang, 'restorePhotosWillReplaceNotice')
+                  .replace(
+                    '{incoming}',
+                    formatNumber(pendingSnapshotMeta.photoCount, bn)
+                  )
+                  .replace('{existing}', formatNumber(photoCount, bn))
+              : undefined
         }
         checkboxOption={
           warnSnapshotPhotos
@@ -1375,7 +1453,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             clearExistingPhotosIfMissing: clearPhotos,
           })
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
-            .catch(() => setErrorBanner(t(lang, 'restoreFailedError')));
+            .catch((err) =>
+              setErrorBanner(
+                err instanceof BackupValidationError
+                  ? formatBackupValidationError(err, lang, 'restoreFailedError')
+                  : t(lang, 'restoreFailedError')
+              )
+            );
         }}
       />
 

@@ -11,6 +11,11 @@ import type {
   EncryptedBackupEnvelope,
   FullBackupPayload,
 } from '../types/ledger';
+import {
+  BackupValidationError,
+  validateBackupFileSize,
+  validateBackupPayload,
+} from '../utils/backupValidation';
 import { isEncryptedBackupEnvelope } from '../utils/security';
 
 export const GOOGLE_DRIVE_SCOPES = [
@@ -357,10 +362,41 @@ export async function downloadDriveBackup(
     TRANSFER_DRIVE_TIMEOUT_MS
   );
   await throwIfDriveError(res);
+
+  const contentLengthHeader = res.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > 0) {
+      try {
+        validateBackupFileSize(contentLength);
+      } catch (err) {
+        throw new DriveApiError({
+          category: 'invalid_payload',
+          status: res.status,
+          detail:
+            err instanceof BackupValidationError
+              ? err.message
+              : 'Downloaded backup exceeds maximum allowed file size.',
+        });
+      }
+    }
+  }
+
+  let rawText: string;
   let parsed: unknown;
   try {
-    parsed = (await res.json()) as unknown;
-  } catch {
+    rawText = await res.text();
+    const byteLength = new TextEncoder().encode(rawText).byteLength;
+    validateBackupFileSize(byteLength);
+    parsed = JSON.parse(rawText) as unknown;
+  } catch (err) {
+    if (err instanceof BackupValidationError) {
+      throw new DriveApiError({
+        category: 'invalid_payload',
+        status: res.status,
+        detail: err.message,
+      });
+    }
     throw new DriveApiError({
       category: 'invalid_payload',
       status: res.status,
@@ -370,20 +406,18 @@ export async function downloadDriveBackup(
   if (isEncryptedBackupEnvelope(parsed)) {
     return parsed;
   }
-  const plain = parsed as FullBackupPayload;
-  if (
-    !plain ||
-    !Array.isArray(plain.properties) ||
-    plain.properties.length === 0 ||
-    !Array.isArray(plain.units)
-  ) {
+  try {
+    return validateBackupPayload(parsed);
+  } catch (err) {
     throw new DriveApiError({
       category: 'invalid_payload',
       status: res.status,
-      detail: 'Downloaded file is not a valid Amar Bari backup.',
+      detail:
+        err instanceof BackupValidationError
+          ? err.message
+          : 'Downloaded file is not a valid Amar Bari backup.',
     });
   }
-  return plain;
 }
 
 export async function deleteDriveBackup(

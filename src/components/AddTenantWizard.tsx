@@ -5,6 +5,7 @@ import {
   getTodayDateKey,
   sumTerms,
   toIntTaka,
+  toNonNegativeIntTaka,
 } from '../engine/ledgerEngine';
 import type {
   Language,
@@ -84,12 +85,12 @@ export const AddTenantWizard: React.FC<AddTenantWizardProps> = ({
   const [others, setOthers] = useState('0');
 
   const termsPreview: TermsBreakdown = {
-    rent: toIntTaka(rent),
-    water: toIntTaka(water),
-    electricity: toIntTaka(electricity),
-    gas: toIntTaka(gas),
-    cleaner: toIntTaka(cleaner),
-    others: toIntTaka(others),
+    rent: toNonNegativeIntTaka(rent),
+    water: toNonNegativeIntTaka(water),
+    electricity: toNonNegativeIntTaka(electricity),
+    gas: toNonNegativeIntTaka(gas),
+    cleaner: toNonNegativeIntTaka(cleaner),
+    others: toNonNegativeIntTaka(others),
   };
 
   const handleStep1Submit = async () => {
@@ -124,6 +125,10 @@ export const AddTenantWizard: React.FC<AddTenantWizardProps> = ({
       setError(t(lang, 'requiredField'));
       return;
     }
+    if (endDate && endDate < startDate) {
+      setError(t(lang, 'invalidEndDateBeforeStart'));
+      return;
+    }
     setError('');
     setStep(3);
   };
@@ -139,6 +144,7 @@ export const AddTenantWizard: React.FC<AddTenantWizardProps> = ({
           : openingType === 'advance'
             ? -rawOpen
             : 0;
+      const clampedDeposit = toNonNegativeIntTaka(depositAmount);
 
       await onSaveNewTenant({
         tenant: {
@@ -152,10 +158,12 @@ export const AddTenantWizard: React.FC<AddTenantWizardProps> = ({
         endDate: endDate || undefined,
         trackingStartMonth: trackingStartMonth || startDate.slice(0, 7),
         openingBalance: signedOpening,
-        depositAmount: toIntTaka(depositAmount),
-        depositDate: depositAmount ? depositDate : undefined,
+        depositAmount: clampedDeposit,
+        depositDate: clampedDeposit > 0 ? depositDate : undefined,
         terms: termsPreview,
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(lang, 'requiredField'));
     } finally {
       setSaving(false);
     }

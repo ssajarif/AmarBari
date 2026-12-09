@@ -6,6 +6,18 @@ export const rawTables = new Map<string, Map<string, unknown>>();
 export const localStore = new Map<string, string>();
 
 let installed = false;
+let injectedTxFailure:
+  | null
+  | ((storeName: string, op: 'put' | 'delete' | 'clear') => Error | null) =
+  null;
+
+export function setInjectedTxFailure(
+  fn:
+    | null
+    | ((storeName: string, op: 'put' | 'delete' | 'clear') => Error | null)
+): void {
+  injectedTxFailure = fn;
+}
 
 export function ensureBrowserStorageShims(): void {
   if (installed) return;
@@ -58,11 +70,40 @@ export function ensureBrowserStorageShims(): void {
     },
     transaction: (storeNames: string | string[]) => {
       const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+      const snapshots = new Map<string, Map<string, unknown>>();
+      for (const n of names) {
+        if (!rawTables.has(n)) {
+          rawTables.set(n, new Map());
+        }
+        snapshots.set(n, structuredClone(rawTables.get(n)!));
+      }
+
+      let finished = false;
+      let pendingAbort = false;
+      const rollback = () => {
+        for (const [n, snap] of snapshots.entries()) {
+          rawTables.set(n, snap);
+        }
+      };
+      const failTx = (err: Error, isAbort = false) => {
+        if (finished) return;
+        finished = true;
+        pendingAbort = true;
+        tx.error = err;
+        rollback();
+        if (isAbort) {
+          tx.onabort?.();
+        } else {
+          tx.onerror?.();
+        }
+      };
+
       const tx = {
         error: null as Error | null,
         oncomplete: null as null | (() => void),
         onerror: null as null | (() => void),
         onabort: null as null | (() => void),
+        abort: () => failTx(new Error('Transaction aborted'), true),
         objectStore: (name: string) => {
           if (!names.includes(name)) {
             throw new Error(`Store ${name} not part of transaction`);
@@ -75,19 +116,46 @@ export function ensureBrowserStorageShims(): void {
             getAll: () => makeRequest(() => Array.from(table.values())),
             count: () => makeRequest(() => table.size),
             put: (value: { id: string }) => {
-              table.set(value.id, structuredClone(value));
+              const err = injectedTxFailure?.(name, 'put');
+              if (err) {
+                pendingAbort = true;
+                queueMicrotask(() => failTx(err));
+                return;
+              }
+              if (!finished && !pendingAbort) {
+                table.set(value.id, structuredClone(value));
+              }
             },
             delete: (id: string) => {
-              table.delete(id);
+              const err = injectedTxFailure?.(name, 'delete');
+              if (err) {
+                pendingAbort = true;
+                queueMicrotask(() => failTx(err));
+                return;
+              }
+              if (!finished && !pendingAbort) {
+                table.delete(id);
+              }
             },
             clear: () => {
-              table.clear();
+              const err = injectedTxFailure?.(name, 'clear');
+              if (err) {
+                pendingAbort = true;
+                queueMicrotask(() => failTx(err));
+                return;
+              }
+              if (!finished && !pendingAbort) {
+                table.clear();
+              }
             },
           };
         },
       };
       queueMicrotask(() => {
-        tx.oncomplete?.();
+        if (!finished && !pendingAbort) {
+          finished = true;
+          tx.oncomplete?.();
+        }
       });
       return tx;
     },
@@ -115,6 +183,7 @@ export function ensureBrowserStorageShims(): void {
 }
 
 export function resetBrowserStorageShims(): void {
+  injectedTxFailure = null;
   localStore.clear();
   for (const table of rawTables.values()) {
     table.clear();

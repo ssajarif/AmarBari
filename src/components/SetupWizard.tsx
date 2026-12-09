@@ -14,7 +14,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { generateQuickUnitNames } from '../engine/ledgerEngine';
-import type { RestoreBackupOptions } from '../db/indexedDb';
+import {
+  inspectBackupPayload,
+  type RestoreBackupOptions,
+} from '../db/indexedDb';
 import type {
   EncryptedBackupEnvelope,
   EncryptionMetadata,
@@ -22,7 +25,18 @@ import type {
   Language,
   LockSecretKind,
 } from '../types/ledger';
-import { formatNumber, t } from '../i18n/translations';
+import {
+  formatBackupCountsSummary,
+  formatBackupValidationError,
+  formatBytesLabel,
+  formatDateTimeDDMMYYYY,
+  formatNumber,
+  t,
+} from '../i18n/translations';
+import {
+  validateBackupFileSize,
+  validateBackupPayload,
+} from '../utils/backupValidation';
 import {
   clearActiveEncryptionKey,
   initializeEncryptionWithSecret,
@@ -31,6 +45,7 @@ import {
   isValidPin4,
 } from '../utils/security';
 import { BackupCryptoModal } from './BackupCryptoModal';
+import { ConfirmDialog } from './ConfirmDialog';
 import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 
 interface SetupWizardProps {
@@ -89,6 +104,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [pendingEncryptedFileSize, setPendingEncryptedFileSize] = useState<
     number | undefined
   >(undefined);
+  const [pendingPlainImport, setPendingPlainImport] =
+    useState<FullBackupPayload | null>(null);
 
   // Step 3: Units
   const [letterFrom, setLetterFrom] = useState('A');
@@ -225,26 +242,21 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setSaving(true);
     setErrorMsg('');
     try {
+      validateBackupFileSize(file.size);
       const text = await file.text();
+      validateBackupFileSize(new TextEncoder().encode(text).byteLength);
       const parsed = JSON.parse(text) as unknown;
       if (isEncryptedBackupEnvelope(parsed)) {
         setPendingEncryptedFileSize(file.size > 0 ? file.size : undefined);
         setPendingEncryptedBackup(parsed);
         return;
       }
-      const plain = parsed as FullBackupPayload;
-      if (
-        !plain ||
-        !Array.isArray(plain.properties) ||
-        plain.properties.length === 0 ||
-        !Array.isArray(plain.units)
-      ) {
-        setErrorMsg(t(lang, 'invalidBackupFile'));
-        return;
-      }
-      await onImportBackup(plain, { clearExistingPhotosIfMissing: false });
-    } catch {
-      setErrorMsg(t(lang, 'invalidBackupFile'));
+      const validated = validateBackupPayload(parsed);
+      setPendingPlainImport(validated);
+    } catch (err) {
+      setErrorMsg(
+        formatBackupValidationError(err, lang, 'invalidBackupFile')
+      );
     } finally {
       setSaving(false);
     }
@@ -867,15 +879,89 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         onDecrypted={async (decrypted) => {
           setPendingEncryptedBackup(null);
           setPendingEncryptedFileSize(undefined);
-          try {
-            await onImportBackup(decrypted, {
-              clearExistingPhotosIfMissing: false,
-            });
-          } catch {
-            setErrorMsg(t(lang, 'restoreFailedError'));
-          }
+          setPendingPlainImport(decrypted);
         }}
       />
+
+      {(() => {
+        const pendingMeta = pendingPlainImport
+          ? inspectBackupPayload(pendingPlainImport)
+          : null;
+        const pendingSize = pendingMeta
+          ? formatBytesLabel(pendingMeta.estimatedBytes, banglaNumerals)
+          : '';
+        return (
+          <ConfirmDialog
+            open={!!pendingPlainImport}
+            lang={lang}
+            title={t(lang, 'restoreBackupFileBtn')}
+            message={t(lang, 'confirmRestoreBackup')}
+            danger={false}
+            metadataItems={
+              pendingMeta
+                ? [
+                    {
+                      label: t(lang, 'backupDateLabel'),
+                      value: formatDateTimeDDMMYYYY(
+                        pendingMeta.exportedAt,
+                        banglaNumerals
+                      ),
+                    },
+                    ...(pendingSize
+                      ? [
+                          {
+                            label: t(lang, 'backupSizeLabel'),
+                            value: pendingSize,
+                          },
+                        ]
+                      : []),
+                    {
+                      label: t(lang, 'backupVersionLabel'),
+                      value: `v${formatNumber(
+                        pendingMeta.version,
+                        banglaNumerals
+                      )}`,
+                    },
+                    {
+                      label: t(lang, 'backupPhotosLabel'),
+                      value: pendingMeta.includesPhotos
+                        ? t(lang, 'backupPhotosIncludedCount').replace(
+                            '{count}',
+                            formatNumber(pendingMeta.photoCount, banglaNumerals)
+                          )
+                        : t(lang, 'backupPhotosExcluded'),
+                    },
+                    {
+                      label: t(lang, 'backupContentsSummaryLabel'),
+                      value: formatBackupCountsSummary(
+                        pendingMeta.counts,
+                        lang,
+                        banglaNumerals
+                      ),
+                    },
+                  ]
+                : undefined
+            }
+            onCancel={() => setPendingPlainImport(null)}
+            onConfirm={() => {
+              const target = pendingPlainImport;
+              setPendingPlainImport(null);
+              if (!target) return;
+              setSaving(true);
+              setErrorMsg('');
+              void onImportBackup(target, {
+                clearExistingPhotosIfMissing: false,
+              })
+                .catch((err) => {
+                  setErrorMsg(
+                    formatBackupValidationError(err, lang, 'restoreFailedError')
+                  );
+                })
+                .finally(() => setSaving(false));
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

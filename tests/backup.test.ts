@@ -36,6 +36,7 @@ import {
 } from '../src/services/googleDriveBackup';
 import type {
   FullBackupPayload,
+  Lease,
   Payment,
   PhotoAsset,
   Property,
@@ -96,9 +97,20 @@ async function seedSampleEncryptedDevice(withSecondPhoto = false): Promise<void>
     permanentAddress: 'Khulna',
     photoId: 'photo_tenant_1',
   };
+  const lease: Lease = {
+    id: 'lease_1',
+    unitId: 'unit_1',
+    tenantId: 'tenant_1',
+    startDate: '2026-01-01',
+    trackingStartMonth: '2026-01',
+    openingBalance: 0,
+    depositAmount: 22000,
+    depositStatus: 'held',
+    status: 'active',
+  };
   const photo1: PhotoAsset = {
     id: 'photo_tenant_1',
-    dataUrl: 'data:image/jpeg;base64,PRIMARY_TENANT_PHOTO_DATA',
+    dataUrl: 'data:image/jpeg;base64,UFJJTUFSWV9URU5BTlRfUEhPVE9fREFUQQ==',
     sizeBytes: 4096,
     createdAt: '2026-01-05T00:00:00.000Z',
   };
@@ -117,11 +129,12 @@ async function seedSampleEncryptedDevice(withSecondPhoto = false): Promise<void>
   };
 
   await putInStore('tenants', tenant);
+  await putInStore('leases', lease);
   await putInStore('photos', photo1);
   if (withSecondPhoto) {
     await putInStore('photos', {
       id: 'photo_receipt_1',
-      dataUrl: 'data:image/jpeg;base64,RECEIPT_SLIP_PHOTO_DATA',
+      dataUrl: 'data:image/jpeg;base64,UkVDRUlQVF9TTElQX1BIT1RPX0RBVEE=',
       sizeBytes: 2048,
       createdAt: '2026-12-03T10:05:00.000Z',
     } satisfies PhotoAsset);
@@ -163,7 +176,7 @@ describe('Amar Bari Backup & Google Drive Audit Suite', () => {
     expect(isEncryptedBackupEnvelope(envelope)).toBe(true);
     expect(envelope.payloadVersion).toBe(CURRENT_BACKUP_VERSION);
     expect(envelope.includesPhotos).toBe(true);
-    expect(JSON.stringify(envelope)).not.toContain('PRIMARY_TENANT_PHOTO_DATA');
+    expect(JSON.stringify(envelope)).not.toContain('UFJJTUFSWV9URU5BTlRfUEhPVE9fREFUQQ==');
 
     const decrypted = await decryptBackupPayload(envelope, 'BackupSecret#2026');
     expect(decrypted.includesPhotos).toBe(true);
@@ -286,7 +299,7 @@ describe('Amar Bari Backup & Google Drive Audit Suite', () => {
       photos: [
         {
           id: 'legacy_ph_1',
-          dataUrl: 'data:image/jpeg;base64,LEGACY_PHOTO',
+          dataUrl: 'data:image/jpeg;base64,TEVHQUxZX1BIT1RP',
           sizeBytes: 1200,
           createdAt: '2026-01-10T00:00:00.000Z',
         },
@@ -392,7 +405,7 @@ describe('Amar Bari Backup & Google Drive Audit Suite', () => {
     // Verify multipart upload uses appDataFolder and contains ciphertext only (never plaintext NID or tenant name)
     expect(uploadedRequests[0]?.body).toContain('appDataFolder');
     expect(uploadedRequests[0]?.body).not.toContain('1991445566778');
-    expect(uploadedRequests[0]?.body).not.toContain('PRIMARY_TENANT_PHOTO_DATA');
+    expect(uploadedRequests[0]?.body).not.toContain('UFJJTUFSWV9URU5BTlRfUEhPVE9fREFUQQ==');
 
     const listed = await listDriveBackups('token-123');
     expect(listed.length).toBe(2);

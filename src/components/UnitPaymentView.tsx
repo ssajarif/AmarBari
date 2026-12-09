@@ -8,7 +8,11 @@ import {
   Receipt,
   Trash2,
 } from 'lucide-react';
-import { getTodayDateKey, toIntTaka } from '../engine/ledgerEngine';
+import {
+  getTodayDateKey,
+  toIntTaka,
+  toNonNegativeIntTaka,
+} from '../engine/ledgerEngine';
 import type {
   Language,
   MonthlyUnitLedger,
@@ -89,6 +93,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
   const [editDate, setEditDate] = useState('');
   const [editNote, setEditNote] = useState('');
   const [editReceiptPhotoIds, setEditReceiptPhotoIds] = useState<string[]>([]);
+  const [savingEditPayment, setSavingEditPayment] = useState(false);
 
   // Confirm delete payment & Lightbox
   const [deletingPayment, setDeletingPayment] = useState<Payment | null>(null);
@@ -148,19 +153,24 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
 
   const handleSaveEditPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPayment) return;
+    if (!editingPayment || savingEditPayment) return;
     const amt = toIntTaka(editAmount);
     if (amt <= 0) return;
-    await onUpdatePayment({
-      ...editingPayment,
-      amount: amt,
-      date: editDate || editingPayment.date,
-      note: editNote.trim() || undefined,
-      receiptPhotoIds:
-        editReceiptPhotoIds.length > 0 ? editReceiptPhotoIds : undefined,
-      updatedAt: new Date().toISOString(),
-    });
-    setEditingPayment(null);
+    setSavingEditPayment(true);
+    try {
+      await onUpdatePayment({
+        ...editingPayment,
+        amount: amt,
+        date: editDate || editingPayment.date,
+        note: editNote.trim() || undefined,
+        receiptPhotoIds:
+          editReceiptPhotoIds.length > 0 ? editReceiptPhotoIds : undefined,
+        updatedAt: new Date().toISOString(),
+      });
+      setEditingPayment(null);
+    } finally {
+      setSavingEditPayment(false);
+    }
   };
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
@@ -171,12 +181,12 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
         lease.id,
         month,
         {
-          rent: toIntTaka(adjRent),
-          water: toIntTaka(adjWater),
-          electricity: toIntTaka(adjElectricity),
-          gas: toIntTaka(adjGas),
-          cleaner: toIntTaka(adjCleaner),
-          others: toIntTaka(adjOthers),
+          rent: toNonNegativeIntTaka(adjRent),
+          water: toNonNegativeIntTaka(adjWater),
+          electricity: toNonNegativeIntTaka(adjElectricity),
+          gas: toNonNegativeIntTaka(adjGas),
+          cleaner: toNonNegativeIntTaka(adjCleaner),
+          others: toNonNegativeIntTaka(adjOthers),
         },
         adjNote.trim() || undefined
       );
@@ -625,6 +635,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
                     </button>
                     <button
                       type="submit"
+                      disabled={savingEditPayment}
                       className="flex-1 min-h-[56px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-lg"
                     >
                       {t(lang, 'updatePaymentBtn')}

@@ -11,7 +11,11 @@ import {
   formatTaka,
   t,
 } from '../i18n/translations';
-import type { YearlyMonthRow, YearlyUnitTotal } from '../utils/reportExporter';
+import type {
+  YearlyMonthRow,
+  YearlyTenantTotal,
+  YearlyUnitTotal,
+} from '../utils/reportExporter';
 
 interface ReportPrintModalProps {
   lang: Language;
@@ -24,6 +28,7 @@ interface ReportPrintModalProps {
   yearlyData?: {
     monthRows: YearlyMonthRow[];
     unitTotals: YearlyUnitTotal[];
+    tenantTotals?: YearlyTenantTotal[];
     yearCollectedTotal: number;
   };
   onClose: () => void;
@@ -187,22 +192,35 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {yearlyData.monthRows.map((r) => (
-                      <tr key={r.month} className="border-b border-gray-300">
-                        <td className="p-2 font-semibold">
-                          {formatMonthLabel(r.month, lang, banglaNumerals)}
-                        </td>
-                        <td className="p-2 text-right tabular-nums">
-                          {formatTaka(r.totalDue, banglaNumerals)}
-                        </td>
-                        <td className="p-2 text-right font-bold tabular-nums">
-                          {formatTaka(r.totalPaid, banglaNumerals)}
-                        </td>
-                        <td className="p-2 text-right tabular-nums">
-                          {formatTaka(r.totalPending, banglaNumerals)}
+                    {yearlyData.monthRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="p-3 text-center text-gray-600">
+                          {t(lang, 'noMonthsRecordedYet')}
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      yearlyData.monthRows.map((r) => (
+                        <tr key={r.month} className="border-b border-gray-300">
+                          <td className="p-2 font-semibold">
+                            {formatMonthLabel(r.month, lang, banglaNumerals)}
+                            {r.isFutureMonth ? (
+                              <span className="ml-2 text-xs font-bold uppercase px-1.5 py-0.5 rounded bg-gray-200 text-gray-800">
+                                {t(lang, 'upcomingMonthTag')}
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="p-2 text-right tabular-nums">
+                            {formatTaka(r.totalDue, banglaNumerals)}
+                          </td>
+                          <td className="p-2 text-right font-bold tabular-nums">
+                            {formatTaka(r.totalPaid, banglaNumerals)}
+                          </td>
+                          <td className="p-2 text-right tabular-nums">
+                            {formatTaka(r.totalPending, banglaNumerals)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -219,7 +237,9 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                       <th className="p-2">
                         {lang === 'bn' ? 'ইউনিট' : 'Unit'}
                       </th>
-                      <th className="p-2">{t(lang, 'tenantName')}</th>
+                      <th className="p-2">
+                        {lang === 'bn' ? 'ভাড়াটিয়া(গণ)' : 'Tenant(s)'}
+                      </th>
                       <th className="p-2 text-right">
                         {t(lang, 'paidAmount')}
                       </th>
@@ -228,7 +248,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                   <tbody>
                     {yearlyData.unitTotals.map((u) => (
                       <tr
-                        key={u.unitName}
+                        key={u.unitId || u.unitName}
                         className="border-b border-gray-300"
                       >
                         <td className="p-2 font-bold">{u.unitName}</td>
@@ -241,6 +261,43 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {yearlyData.tenantTotals && yearlyData.tenantTotals.length > 0 && (
+                <div className="overflow-x-auto">
+                  <h3 className="text-lg font-bold mb-2">
+                    {lang === 'bn'
+                      ? 'ভাড়াটিয়া অনুযায়ী বার্ষিক আদায়'
+                      : 'Collected by Tenant'}
+                  </h3>
+                  <table className="w-full border-collapse text-left text-base">
+                    <thead>
+                      <tr className="border-b-2 border-black bg-gray-100">
+                        <th className="p-2">
+                          {lang === 'bn' ? 'ইউনিট' : 'Unit'}
+                        </th>
+                        <th className="p-2">{t(lang, 'tenantName')}</th>
+                        <th className="p-2 text-right">
+                          {t(lang, 'paidAmount')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {yearlyData.tenantTotals.map((tt, idx) => (
+                        <tr
+                          key={`${tt.unitId}_${tt.tenantId || idx}`}
+                          className="border-b border-gray-300"
+                        >
+                          <td className="p-2 font-bold">{tt.unitName}</td>
+                          <td className="p-2">{tt.tenantName}</td>
+                          <td className="p-2 text-right font-bold tabular-nums">
+                            {formatTaka(tt.totalPaidInYear, banglaNumerals)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )
         )}

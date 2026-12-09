@@ -11,11 +11,24 @@ import type {
   Unit,
 } from '../types/ledger';
 
+const MONTH_KEY_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+export function isValidMonthKey(val: string): boolean {
+  return MONTH_KEY_RE.test(val);
+}
+
 export function toIntTaka(val: number | string | undefined | null): number {
   if (val === undefined || val === null || val === '') return 0;
   const n = typeof val === 'number' ? val : Number(String(val).replace(/[^\d.-]/g, ''));
   if (!Number.isFinite(n)) return 0;
-  return Math.round(n);
+  const rounded = Math.round(n);
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function toNonNegativeIntTaka(
+  val: number | string | undefined | null
+): number {
+  return Math.max(0, toIntTaka(val));
 }
 
 export function getCurrentMonthKey(date = new Date()): string {
@@ -32,17 +45,23 @@ export function getTodayDateKey(date = new Date()): string {
 }
 
 export function shiftMonth(monthKey: string, delta: number): string {
-  const [yStr, mStr] = monthKey.split('-');
-  const d = new Date(Number(yStr), Number(mStr) - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const match = MONTH_KEY_RE.exec(monthKey.trim());
+  if (!match) return monthKey;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const totalMonths = Math.max(0, year * 12 + monthIdx + Math.trunc(delta));
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = (totalMonths % 12) + 1;
+  return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}`;
 }
 
 export function listMonthsBetween(startMonth: string, endMonth: string): string[] {
+  if (!isValidMonthKey(startMonth) || !isValidMonthKey(endMonth)) return [];
   if (startMonth > endMonth) return [];
   const months: string[] = [];
   let cursor = startMonth;
   let guard = 0;
-  while (cursor <= endMonth && guard < 240) {
+  while (cursor <= endMonth && guard < 2400) {
     months.push(cursor);
     cursor = shiftMonth(cursor, 1);
     guard++;
@@ -52,12 +71,12 @@ export function listMonthsBetween(startMonth: string, endMonth: string): string[
 
 export function sumTerms(t: TermsBreakdown): number {
   return (
-    toIntTaka(t.rent) +
-    toIntTaka(t.water) +
-    toIntTaka(t.electricity) +
-    toIntTaka(t.gas) +
-    toIntTaka(t.cleaner) +
-    toIntTaka(t.others)
+    toNonNegativeIntTaka(t.rent) +
+    toNonNegativeIntTaka(t.water) +
+    toNonNegativeIntTaka(t.electricity) +
+    toNonNegativeIntTaka(t.gas) +
+    toNonNegativeIntTaka(t.cleaner) +
+    toNonNegativeIntTaka(t.others)
   );
 }
 
@@ -77,12 +96,12 @@ export function resolveTermsForMonth(
   if (override) {
     return {
       terms: {
-        rent: toIntTaka(override.rent),
-        water: toIntTaka(override.water),
-        electricity: toIntTaka(override.electricity),
-        gas: toIntTaka(override.gas),
-        cleaner: toIntTaka(override.cleaner),
-        others: toIntTaka(override.others),
+        rent: toNonNegativeIntTaka(override.rent),
+        water: toNonNegativeIntTaka(override.water),
+        electricity: toNonNegativeIntTaka(override.electricity),
+        gas: toNonNegativeIntTaka(override.gas),
+        cleaner: toNonNegativeIntTaka(override.cleaner),
+        others: toNonNegativeIntTaka(override.others),
       },
       isAdjustedThisMonth: true,
       adjustmentNote: override.adjustmentNote,
@@ -108,12 +127,12 @@ export function resolveTermsForMonth(
 
   return {
     terms: {
-      rent: toIntTaka(fallback.rent),
-      water: toIntTaka(fallback.water),
-      electricity: toIntTaka(fallback.electricity),
-      gas: toIntTaka(fallback.gas),
-      cleaner: toIntTaka(fallback.cleaner),
-      others: toIntTaka(fallback.others),
+      rent: toNonNegativeIntTaka(fallback.rent),
+      water: toNonNegativeIntTaka(fallback.water),
+      electricity: toNonNegativeIntTaka(fallback.electricity),
+      gas: toNonNegativeIntTaka(fallback.gas),
+      cleaner: toNonNegativeIntTaka(fallback.cleaner),
+      others: toNonNegativeIntTaka(fallback.others),
     },
     isAdjustedThisMonth: false,
   };
@@ -122,11 +141,40 @@ export function resolveTermsForMonth(
 export function isLeaseActiveInMonth(lease: Lease, month: string): boolean {
   const trackingStart = lease.trackingStartMonth || lease.startDate.slice(0, 7);
   if (month < trackingStart) return false;
-  if (lease.status === 'closed' && lease.closedAt) {
-    const closedMonth = lease.closedAt.slice(0, 7);
-    if (month > closedMonth) return false;
+  if (lease.status === 'closed') {
+    const endRef = lease.endDate || lease.closedAt;
+    if (endRef) {
+      const endMonth = endRef.slice(0, 7);
+      if (month > endMonth) return false;
+    }
   }
   return true;
+}
+
+export function getLeasesForUnitInMonth(
+  unitId: string,
+  month: string,
+  leases: Lease[]
+): Lease[] {
+  return leases
+    .filter((l) => l.unitId === unitId && isLeaseActiveInMonth(l, month))
+    .sort((a, b) => {
+      const aStart = a.trackingStartMonth || a.startDate.slice(0, 7);
+      const bStart = b.trackingStartMonth || b.startDate.slice(0, 7);
+      return aStart.localeCompare(bStart) || a.startDate.localeCompare(b.startDate);
+    });
+}
+
+export function getPrimaryLeaseForUnitInMonth(
+  unitId: string,
+  month: string,
+  leases: Lease[]
+): Lease | undefined {
+  const candidates = getLeasesForUnitInMonth(unitId, month, leases);
+  if (candidates.length === 0) return undefined;
+  // Prefer an active lease if present (e.g. mid-month turnover), otherwise the latest closed lease in that month
+  const active = candidates.find((l) => l.status === 'active');
+  return active || candidates[candidates.length - 1];
 }
 
 export function calculateMonthlyUnitLedger(params: {
@@ -150,12 +198,13 @@ export function calculateMonthlyUnitLedger(params: {
 
   const trackingStart = lease.trackingStartMonth || lease.startDate.slice(0, 7);
   const months = listMonthsBetween(trackingStart, targetMonth);
-  const leasePayments = payments.filter((p) => p.leaseId === lease.id);
+  const leasePayments = payments.filter(
+    (p) => p.leaseId === lease.id && (!p.unitId || p.unitId === unit.id)
+  );
 
   let carryIn = toIntTaka(lease.openingBalance);
 
-  // If targetMonth is before trackingStart, show baseline
-  if (months.length === 0) {
+  const buildBaselineLedger = (): MonthlyUnitLedger => {
     const resolved = resolveTermsForMonth(
       lease.id,
       targetMonth,
@@ -182,6 +231,11 @@ export function calculateMonthlyUnitLedger(params: {
       status: 'paid',
       payments: [],
     };
+  };
+
+  // If targetMonth is before trackingStart (or invalid), return baseline
+  if (months.length === 0) {
+    return buildBaselineLedger();
   }
 
   let finalResult: MonthlyUnitLedger | null = null;
@@ -239,7 +293,7 @@ export function calculateMonthlyUnitLedger(params: {
     carryIn = endingBalance;
   }
 
-  return finalResult!;
+  return finalResult ?? buildBaselineLedger();
 }
 
 export function buildPropertyDashboard(params: {
@@ -265,32 +319,35 @@ export function buildPropertyDashboard(params: {
 
   const visibleUnits = units.filter((u) => u.propertyId === propertyId && !u.isHidden);
   const ledgers: MonthlyUnitLedger[] = [];
+  let occupiedCount = 0;
   let vacantCount = 0;
 
   for (const unit of visibleUnits) {
-    const activeLease = leases.find(
-      (l) => l.unitId === unit.id && l.status === 'active'
-    );
-    if (!activeLease || !isLeaseActiveInMonth(activeLease, month)) {
-      vacantCount++;
-      continue;
+    const leasesInMonth = getLeasesForUnitInMonth(unit.id, month, leases);
+
+    let unitHadLedger = false;
+    for (const lease of leasesInMonth) {
+      const tenant = tenants.find((t) => t.id === lease.tenantId);
+      if (!tenant) continue;
+      unitHadLedger = true;
+      ledgers.push(
+        calculateMonthlyUnitLedger({
+          unit,
+          lease,
+          tenant,
+          targetMonth: month,
+          termsHistory,
+          monthlyCharges,
+          payments,
+        })
+      );
     }
-    const tenant = tenants.find((t) => t.id === activeLease.tenantId);
-    if (!tenant) {
+
+    if (unitHadLedger) {
+      occupiedCount++;
+    } else {
       vacantCount++;
-      continue;
     }
-    ledgers.push(
-      calculateMonthlyUnitLedger({
-        unit,
-        lease: activeLease,
-        tenant,
-        targetMonth: month,
-        termsHistory,
-        monthlyCharges,
-        payments,
-      })
-    );
   }
 
   const totalDue = ledgers.reduce((sum, l) => sum + l.effectiveDue, 0);
@@ -321,7 +378,7 @@ export function buildPropertyDashboard(params: {
     totalPending,
     totalPreviousDues,
     ytdCollected,
-    occupiedCount: ledgers.length,
+    occupiedCount,
     vacantCount,
     paidCount,
     partlyPaidCount,

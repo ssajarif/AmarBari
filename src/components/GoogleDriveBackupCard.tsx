@@ -14,15 +14,19 @@ import {
 import {
   buildBackupPayload,
   inspectBackupPayload,
+  type BackupRecordCounts,
   type RestoreBackupOptions,
 } from '../db/indexedDb';
 import { useOnlineStatus } from '../hooks/usePWA';
 import {
+  formatBackupCountsSummary,
+  formatBackupValidationError,
   formatBytesLabel,
   formatDateTimeDDMMYYYY,
   formatNumber,
   t,
 } from '../i18n/translations';
+import { BackupValidationError } from '../utils/backupValidation';
 import {
   deleteDriveBackup,
   downloadDriveBackup,
@@ -60,6 +64,7 @@ interface GoogleDriveBackupCardProps {
   secretKind?: LockSecretKind;
   existingPhotoCount?: number;
   existingPhotosSizeBytes?: number;
+  existingCounts?: BackupRecordCounts;
   onDriveBackupSaved?: (isoTimestamp: string) => Promise<void>;
   onRestoreBackup: (
     payload: FullBackupPayload,
@@ -89,6 +94,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   secretKind,
   existingPhotoCount = 0,
   existingPhotosSizeBytes = 0,
+  existingCounts,
   onDriveBackupSaved,
   onRestoreBackup,
 }) => {
@@ -171,6 +177,11 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         setErrorDetail(
           `[${err.status}${err.reason ? ` · ${err.reason}` : ''}] ${err.detail}`
         );
+        return;
+      }
+      if (err instanceof BackupValidationError) {
+        setErrorMsg(formatBackupValidationError(err, lang, fallbackKey));
+        setErrorDetail(err.message);
         return;
       }
       setErrorMsg(t(lang, fallbackKey));
@@ -404,6 +415,10 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   const shouldWarnKeepPhotos =
     Boolean(pendingPayloadMeta) &&
     !pendingPayloadMeta!.includesPhotos &&
+    existingPhotoCount > 0;
+  const shouldWarnReplacePhotos =
+    Boolean(pendingPayloadMeta) &&
+    pendingPayloadMeta!.includesPhotos &&
     existingPhotoCount > 0;
 
   return (
@@ -752,6 +767,26 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
                       )
                     : t(lang, 'backupPhotosExcluded'),
                 },
+                {
+                  label: t(lang, 'backupContentsSummaryLabel'),
+                  value: formatBackupCountsSummary(
+                    pendingPayloadMeta.counts,
+                    lang,
+                    banglaNumerals
+                  ),
+                },
+                ...(existingCounts
+                  ? [
+                      {
+                        label: t(lang, 'deviceWillBeReplacedLabel'),
+                        value: formatBackupCountsSummary(
+                          existingCounts,
+                          lang,
+                          banglaNumerals
+                        ),
+                      },
+                    ]
+                  : []),
               ]
             : undefined
         }
@@ -761,7 +796,17 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
                 '{count}',
                 formatNumber(existingPhotoCount, banglaNumerals)
               )
-            : undefined
+            : shouldWarnReplacePhotos && pendingPayloadMeta
+              ? t(lang, 'restorePhotosWillReplaceNotice')
+                  .replace(
+                    '{incoming}',
+                    formatNumber(pendingPayloadMeta.photoCount, banglaNumerals)
+                  )
+                  .replace(
+                    '{existing}',
+                    formatNumber(existingPhotoCount, banglaNumerals)
+                  )
+              : undefined
         }
         checkboxOption={
           shouldWarnKeepPhotos

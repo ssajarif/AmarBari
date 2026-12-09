@@ -34,13 +34,16 @@ import {
   savePublicSettings,
   saveSettings,
   type AllAppData,
+  type BackupRecordCounts,
   type RestoreBackupOptions,
 } from './db/indexedDb';
+import { validateBackupPayload } from './utils/backupValidation';
 import { buildSampleBuildingData } from './db/sampleData';
 import {
   buildPropertyDashboard,
   calculateMonthlyUnitLedger,
   getCurrentMonthKey,
+  getPrimaryLeaseForUnitInMonth,
   shiftMonth,
 } from './engine/ledgerEngine';
 import { useOnlineStatus } from './hooks/usePWA';
@@ -650,13 +653,14 @@ export default function App() {
     payload: FullBackupPayload,
     options?: RestoreBackupOptions
   ) => {
+    const validated = validateBackupPayload(payload);
     await createSnapshot(
       'pre_action',
       data?.settings.language === 'bn'
         ? 'ব্যাকআপ ফাইল পুনরুদ্ধারের আগের কপি'
         : 'Before restoring backup file'
     );
-    await restoreFromBackupPayload(payload, true, options);
+    await restoreFromBackupPayload(validated, true, options);
     setSubScreen({ type: 'none' });
     await reloadData();
   };
@@ -665,7 +669,8 @@ export default function App() {
     payload: FullBackupPayload,
     options?: RestoreBackupOptions
   ) => {
-    await restoreFromBackupPayload(payload, true, options);
+    const validated = validateBackupPayload(payload);
+    await restoreFromBackupPayload(validated, true, options);
     setSubScreen({ type: 'none' });
     setActiveTab('units');
     setSelectedMonth(getCurrentMonthKey());
@@ -676,13 +681,14 @@ export default function App() {
     snapshot: DataSnapshot,
     options?: RestoreBackupOptions
   ) => {
+    const validated = validateBackupPayload(snapshot.payload);
     await createSnapshot(
       'pre_action',
       data?.settings.language === 'bn'
         ? 'আগের কপি ফেরানোর আগের অবস্থা'
         : 'Before restoring previous day copy'
     );
-    await restoreFromBackupPayload(snapshot.payload, true, options);
+    await restoreFromBackupPayload(validated, true, options);
     setSubScreen({ type: 'none' });
     await reloadData();
   };
@@ -746,6 +752,31 @@ export default function App() {
     return { count: data.photos.length, bytes };
   }, [data]);
 
+  const deviceCounts = useMemo<BackupRecordCounts>(() => {
+    if (!data) {
+      return {
+        properties: 0,
+        units: 0,
+        tenants: 0,
+        leases: 0,
+        termsHistory: 0,
+        monthlyCharges: 0,
+        payments: 0,
+        photos: 0,
+      };
+    }
+    return {
+      properties: data.properties.length,
+      units: data.units.length,
+      tenants: data.tenants.length,
+      leases: data.leases.length,
+      termsHistory: data.termsHistory.length,
+      monthlyCharges: data.monthlyCharges.length,
+      payments: data.payments.length,
+      photos: data.photos.length,
+    };
+  }, [data]);
+
   const tenantsById = useMemo(() => {
     const map = new Map<string, Tenant>();
     if (!data) return map;
@@ -771,17 +802,19 @@ export default function App() {
     const map = new Map<string, MonthlyUnitLedger>();
     if (!data || !activeProperty) return map;
     for (const unit of propertyUnits) {
-      const activeLease = data.leases.find(
-        (l) => l.unitId === unit.id && l.status === 'active'
+      const lease = getPrimaryLeaseForUnitInMonth(
+        unit.id,
+        selectedMonth,
+        data.leases
       );
-      if (!activeLease) continue;
-      const tenant = data.tenants.find((tn) => tn.id === activeLease.tenantId);
+      if (!lease) continue;
+      const tenant = data.tenants.find((tn) => tn.id === lease.tenantId);
       if (!tenant) continue;
       map.set(
         unit.id,
         calculateMonthlyUnitLedger({
           unit,
-          lease: activeLease,
+          lease,
           tenant,
           targetMonth: selectedMonth,
           termsHistory: data.termsHistory,
@@ -798,29 +831,13 @@ export default function App() {
     const list: MonthlyUnitLedger[] = [];
     for (const unit of propertyUnits) {
       if (unit.isHidden) continue;
-      const activeLease = data.leases.find(
-        (l) => l.unitId === unit.id && l.status === 'active'
-      );
-      if (!activeLease) continue;
-      const tenant = data.tenants.find((tn) => tn.id === activeLease.tenantId);
-      if (!tenant) continue;
-      const trackingStart =
-        activeLease.trackingStartMonth || activeLease.startDate.slice(0, 7);
-      if (selectedMonth < trackingStart) continue;
-      list.push(
-        calculateMonthlyUnitLedger({
-          unit,
-          lease: activeLease,
-          tenant,
-          targetMonth: selectedMonth,
-          termsHistory: data.termsHistory,
-          monthlyCharges: data.monthlyCharges,
-          payments: data.payments,
-        })
-      );
+      const ledger = selectedMonthLedgersByUnit.get(unit.id);
+      if (ledger) {
+        list.push(ledger);
+      }
     }
     return list;
-  }, [data, activeProperty, propertyUnits, selectedMonth]);
+  }, [data, activeProperty, propertyUnits, selectedMonthLedgersByUnit]);
 
   const dashboardSummary = useMemo(() => {
     if (!data || !activeProperty) return null;
@@ -1041,6 +1058,9 @@ export default function App() {
       terms: TermsBreakdown;
     }
   ) => {
+    if (data?.leases.some((l) => l.unitId === unitId && l.status === 'active')) {
+      throw new Error(t(data.settings.language, 'duplicateActiveLeaseError'));
+    }
     const tenantId = `tenant_${Date.now()}`;
     const leaseId = `lease_${Date.now()}`;
     const tenant: Tenant = { id: tenantId, ...payload.tenant };
@@ -1547,6 +1567,7 @@ export default function App() {
         snapshots={data.snapshots}
         photoCount={photoStats.count}
         photosSizeBytes={photoStats.bytes}
+        existingCounts={deviceCounts}
         onUpdateSettings={handleUpdateSettings}
         onUpdateLockSecret={handleUpdateLockSecret}
         onEnableWebAuthnUnlock={handleEnableWebAuthnUnlock}
