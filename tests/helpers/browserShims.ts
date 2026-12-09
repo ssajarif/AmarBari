@@ -60,6 +60,7 @@ export function ensureBrowserStorageShims(): void {
   };
 
   const dbApi = {
+    close: () => {},
     objectStoreNames: {
       contains: (name: string) => rawTables.has(name),
     },
@@ -178,6 +179,7 @@ export function ensureBrowserStorageShims(): void {
         });
         return req;
       },
+      deleteDatabase: () => makeRequest(() => undefined),
     },
   });
 }
