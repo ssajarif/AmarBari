@@ -1210,6 +1210,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               })}
             </div>
           )}
+
+          <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-sm text-[var(--text-secondary)] leading-relaxed">
+            {t(lang, 'browserStorageNotice')}
+          </p>
         </div>
       </div>
 
@@ -1241,6 +1245,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <h2 className="text-2xl font-bold">{t(lang, 'privacyTitle')}</h2>
         <p className="text-base text-[var(--text-secondary)]">
           {t(lang, 'privacyBody')}
+        </p>
+        <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+          {t(lang, 'networkServicesNotice')}
         </p>
         <a
           href={`${import.meta.env.BASE_URL}privacy.html`}

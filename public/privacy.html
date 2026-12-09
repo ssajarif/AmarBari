@@ -144,102 +144,197 @@
       <main class="card">
         <h1>Privacy Policy</h1>
         <p class="meta">
-          <strong>Effective Date:</strong> December 7, 2026 &nbsp;|&nbsp;
+          <strong>Effective Date:</strong> December 9, 2026 &nbsp;|&nbsp;
           <strong>App URL:</strong>
           <a href="https://ssajarif.github.io/AmarBari/">https://ssajarif.github.io/AmarBari/</a>
         </p>
 
         <div class="callout">
-          <strong>Summary (গোপনীয়তা সারসংক্ষেপ):</strong> Amar Bari is a
-          local-first, offline apartment rent and utility ledger. All buildings,
-          units, tenant records, National ID numbers, photos, and payment histories
-          stay on your own device. Google Drive backup is strictly optional and
-          saves your backup file only inside Amar Bari's private hidden folder on
-          your own Google Drive.
+          <strong>Plain Summary (সহজ সারসংক্ষেপ):</strong> Amar Bari (আমার বাড়ি) stores your
+          buildings, units, tenant details, National ID numbers, compressed photos, and payment
+          records locally on your own device in your browser—not on an Amar Bari developer server.
+          Sensitive local records are encrypted with AES-256-GCM using your PIN or passphrase.
+          Google Drive backup is optional and encrypts your backup on your phone before uploading
+          to your own Drive's hidden app folder.
         </div>
 
         <h2>1. Who We Are</h2>
         <p>
-          Amar Bari (আমার বাড়ি) is a web application (Progressive Web App)
-          designed to help landlords in Bangladesh track apartment rent, utility
-          bills, deposits, and payment receipts. If you have questions about this
-          Privacy Policy or your data, contact the developer at
+          Amar Bari (আমার বাড়ি) is a local-first web application (Progressive Web App) for
+          property owners in Bangladesh to manage apartment rent, utility bills, deposits, and
+          money receipts. It runs directly inside your browser without requiring user accounts or a
+          developer-run database. If you have questions, contact the developer at
           <a href="mailto:ssajarif@gmail.com">ssajarif@gmail.com</a>.
         </p>
 
-        <h2>2. Data Stored Locally on Your Device</h2>
+        <h2>2. What Data Is Stored Locally on Your Device</h2>
         <p>
-          By default, Amar Bari operates 100% offline using your browser's
-          on-device storage (IndexedDB). The following information you enter is
-          stored solely on your device and is never transmitted to any Amar Bari
-          backend server:
+          All information you enter is saved in your browser's local database
+          (<code>IndexedDB</code>) on your phone or computer:
         </p>
         <ul>
-          <li>Property and building names, addresses, and flat/unit lists.</li>
           <li>
-            Tenant information (names, phone numbers, National ID / NID
-            numbers, permanent addresses, lease dates, and optional photos).
+            <strong>Properties &amp; Units:</strong> Building names, addresses, flat/unit names,
+            and active/hidden unit lists.
           </li>
           <li>
-            Monthly rent, utility charges (water, electricity, gas, service),
-            payments, receipts, and adjustment notes.
+            <strong>Tenants &amp; Leases:</strong> Tenant names, mobile numbers, National ID
+            (NID) numbers, permanent addresses, move-in/move-out dates, opening balances, and
+            security deposit records.
           </li>
           <li>
-            Optional 4-digit app PIN hash and device biometric lock preference
-            (using WebAuthn).
+            <strong>Rent, Bills &amp; Payments:</strong> Monthly rent terms, water/electricity/gas/service
+            charges, monthly adjustments, payment receipts, and deposit settlements.
+          </li>
+          <li>
+            <strong>Photos:</strong> Optional tenant photos and payment receipt photos (compressed
+            on your device before saving).
+          </li>
+          <li>
+            <strong>Automatic Recovery Snapshots:</strong> Daily copies (up to 7 days) and
+            pre-action safety copies (before major changes like restores or deletions).
+          </li>
+          <li>
+            <strong>Display &amp; Lock Settings:</strong> Language, Bangla numerals preference,
+            color theme, auto-lock timer, and lock verification data needed to open the lock
+            screen.
           </li>
         </ul>
         <p>
-          When you use Call, SMS, or WhatsApp buttons inside the app, your
-          device opens your phone's own dialer, messaging app, or WhatsApp
-          client—Amar Bari never sends messages automatically in the background.
+          When you tap <strong>Call</strong>, <strong>SMS</strong>, or <strong>WhatsApp</strong>,
+          the app only opens your phone's own dialer, messaging app, or WhatsApp—Amar Bari never
+          sends messages or calls tenants automatically.
         </p>
 
-        <h2>3. Optional Google Drive Backup &amp; Google User Data</h2>
-        <p>
-          If you choose to use the optional <strong>Google Drive Backup</strong>
-          feature (in Settings or during initial setup restore), Amar Bari uses
-          Google Sign-In (via Firebase Authentication) and requests the following
-          Google user data and permissions:
-        </p>
+        <h2>3. Local Database Encryption &amp; What Remains Unencrypted</h2>
         <ul>
           <li>
-            <strong>Basic Google Account Profile (Email &amp; Display Name):</strong>
-            Used solely inside the app UI to display which Google account is
-            currently signed in for backup or restore.
+            <strong>Sensitive Records Are Encrypted at Rest:</strong> Properties, units, tenants,
+            leases, rent terms history, monthly bills, payments, photos, automatic snapshots, and
+            internal app profile metadata are encrypted on your device using
+            <strong>AES-256-GCM</strong> before being written to <code>IndexedDB</code>. A unique
+            device encryption key is protected using <code>PBKDF2-SHA256</code> derived from your
+            App PIN or Passphrase.
           </li>
           <li>
-            <strong>Google Drive Application Data Scope (<code>https://www.googleapis.com/auth/drive.appdata</code>):</strong>
-            Grants Amar Bari access <strong>only</strong> to its own hidden,
-            app-specific folder (<code>appDataFolder</code>) inside your personal
-            Google Drive. Amar Bari cannot see, read, modify, or delete any of
-            your personal files, folders, photos, or documents in Google Drive.
+            <strong>Small Unencrypted Settings Record:</strong> A non-sensitive
+            <code>settings</code> entry in <code>IndexedDB</code> (plus a browser
+            <code>localStorage</code> copy of failed-attempt cooldown timers) stays unencrypted so
+            Amar Bari can display your chosen language/theme, show the lock screen, count wrong PIN
+            wait timers, and unwrap your key when you unlock. It holds display preferences, salted
+            verification metadata, wrapped key metadata, and optional WebAuthn passkey metadata—never
+            tenant names, NIDs, photos, or amounts.
           </li>
         </ul>
 
-        <h2>4. How Google User Data Is Used, Stored, and Shared</h2>
+        <h2>4. What the App PIN / Passphrase Lock Actually Protects</h2>
+        <p>
+          Your App PIN or Passphrase prevents someone who opens your browser while Amar Bari is
+          locked from reading your stored <code>IndexedDB</code> records. It is important to
+          understand its real-world limits:
+        </p>
         <ul>
           <li>
-            <strong>Purpose:</strong> Your Google Drive access is used solely at
-            your explicit request when you tap <em>Back up to Google Drive now</em>,
-            <em>Refresh list</em>, <em>Restore</em>, or <em>Delete</em> to save
-            or recover a JSON backup of your Amar Bari ledger in your own Drive.
+            <strong>While Unlocked:</strong> When you unlock Amar Bari, decrypted data is held in
+            browser memory so you can view and edit it. Anyone holding your unlocked phone—or any
+            harmful browser extension or script running on the same website origin—could access open
+            data until the app locks again.
           </li>
           <li>
-            <strong>No Third-Party Sharing or Sale:</strong> We do not sell,
-            rent, or share your Google user data or ledger records with any
-            advertisers, analytics networks, data brokers, or other third
-            parties.
+            <strong>4-Digit PIN vs. Passphrase:</strong> A 4-digit PIN only has 10,000 possible
+            combinations. Amar Bari slows down guesses in the app screen with increasing wait
+            timers, but if someone copies raw browser storage files from your device, a 4-digit PIN
+            can be tested quickly offline. Choosing a <strong>10+ character passphrase</strong>
+            protects the encryption key much better.
           </li>
           <li>
-            <strong>No AI / ML Training:</strong> Google user data and your
-            personal ledger backups are never used to train artificial
-            intelligence or machine learning models.
+            <strong>Optional Fingerprint / Face Unlock:</strong> Biometric unlock uses your
+            browser's local WebAuthn PRF feature to unwrap the local key on your device. Because
+            Amar Bari has no backend server, WebAuthn verification happens locally in the browser
+            and your PIN/passphrase always stays enabled as fallback.
+          </li>
+        </ul>
+
+        <h2>5. Photos in Different Backup Types</h2>
+        <p>
+          Because tenant and receipt photos take far more space than text ledger numbers, backup
+          types handle photos differently:
+        </p>
+        <ul>
+          <li>
+            <strong>Manual Encrypted Local Backup (<code>.json</code> file):</strong> Gives you a
+            checkbox to <strong>include or exclude photos</strong> (checked by default). Excluding
+            photos creates a much smaller ledger-only file.
           </li>
           <li>
-            <strong>Google API Services User Data Policy:</strong> Amar Bari's
-            use and transfer of information received from Google APIs to any
-            other app adheres to the
+            <strong>Manual Encrypted Google Drive Backup:</strong> Also gives you the same checkbox
+            to <strong>include or exclude photos</strong> (checked by default).
+          </li>
+          <li>
+            <strong>Automatic Daily &amp; Pre-Action Snapshots:</strong> Save ledger and text
+            records <strong>without photos</strong> so automatic browser snapshots stay compact and
+            do not quickly fill up browser storage limits.
+          </li>
+          <li>
+            <strong>Restoring a Backup Without Photos:</strong> If you restore a photo-less backup
+            or daily snapshot, any photos already saved on your phone remain safe unless you
+            explicitly tick the option to delete them during confirmation.
+          </li>
+        </ul>
+
+        <h2>6. How Google Drive Backup Works &amp; Pre-Upload Encryption</h2>
+        <p>
+          Google Drive Backup is <strong>strictly optional</strong>. Amar Bari works without any
+          Google account.
+        </p>
+        <ul>
+          <li>
+            <strong>Encrypted Before Upload:</strong> Every Google Drive backup is encrypted on
+            your device with <strong>AES-256-GCM</strong> <em>before</em> leaving your phone, using
+            your choice of App PIN/Passphrase, a separate 10+ character Backup Password, or a
+            generated 24-character Recovery Key. Amar Bari does not upload unencrypted backups to
+            Google Drive.
+          </li>
+          <li>
+            <strong>What <code>appDataFolder</code> Does and Does Not Do:</strong> Amar Bari uses
+            the Google Drive <code>drive.appdata</code> permission, which creates a hidden
+            app-specific folder inside your own Google Drive. Amar Bari cannot see, read, edit, or
+            delete your regular Drive files, folders, or photos. However, hiding files in
+            <code>appDataFolder</code> only keeps them out of your normal Drive file list—it is
+            <strong>not</strong> end-to-end encryption provided by Google. Your protection comes
+            from encrypting the file on your device first.
+          </li>
+          <li>
+            <strong>Manual Control Only:</strong> Files are uploaded, listed, downloaded, or deleted
+            only when you explicitly tap those buttons.
+          </li>
+        </ul>
+
+        <h2>7. What Data Google May Receive When You Use Google Drive Backup</h2>
+        <p>
+          If you never click <em>Sign in with Google</em>, Amar Bari sends nothing to Google Drive
+          or Google Sign-In. When you choose to use Google Drive Backup:
+        </p>
+        <ul>
+          <li>
+            <strong>Google Sign-In &amp; Firebase Authentication:</strong> Processes your sign-in
+            and consent screen, then provides your basic Google email/display name (shown in the
+            app UI so you see which account is connected) and a temporary OAuth access token. The
+            token stays only in browser memory for your current session and is never written to
+            disk or any Amar Bari server.
+          </li>
+          <li>
+            <strong>Google Drive Servers:</strong> Receive and store your <strong>encrypted backup
+            file</strong> (encrypted ciphertext plus non-sensitive format headers) along with basic
+            file metadata needed to list and manage it: filename (including date/time and whether it
+            is encrypted or <code>-no-photos</code>), MIME type, file size, timestamps, and
+            non-sensitive <code>appProperties</code> (<code>payloadVersion</code>,
+            <code>includesPhotos</code>, and <code>encrypted: AES-256-GCM</code>).
+          </li>
+          <li>
+            <strong>No Third-Party Selling, Ads, or AI Training:</strong> The Amar Bari developer
+            never receives your Google Drive files or tokens and never sells, shares, or uses your
+            data for ads, analytics, or AI/ML training. Use of Google APIs adheres to the
             <a
               href="https://developers.google.com/terms/api-services-user-data-policy"
               target="_blank"
@@ -249,21 +344,127 @@
           </li>
         </ul>
 
-        <h2>5. Token Handling, Data Retention, and Deletion</h2>
+        <h2>8. Network Requests &amp; External Services (Including Google Fonts)</h2>
+        <p>
+          Amar Bari has no backend server holding your ledger, and it contains no advertising or
+          analytics trackers. However, a web browser still makes certain network requests when
+          loading the app:
+        </p>
         <ul>
           <li>
-            <strong>Session Tokens:</strong> Google Drive OAuth access tokens
-            are held temporarily in browser memory during your active session
-            and are never written to browser storage or external servers.
+            <strong>Static App Hosting (GitHub Pages):</strong> When you first open Amar Bari at
+            <code>ssajarif.github.io/AmarBari/</code> (or when checking for app updates), your
+            browser fetches the app files from GitHub Pages, which receives standard web request
+            details such as your IP address and browser type. Once installed/cached by the browser's
+            service worker, the app opens offline.
           </li>
           <li>
-            <strong>Deleting Google Drive Backups:</strong> You can delete any
-            saved backup directly inside Amar Bari via
-            <em>Settings → Google Drive Backup → Delete</em>.
+            <strong>Google Fonts:</strong> Both the main app and this Privacy Policy page reference
+            Google Fonts (<code>fonts.googleapis.com</code> and <code>fonts.gstatic.com</code>) for
+            clean English and Bangla typography (<em>Plus Jakarta Sans</em> and
+            <em>Noto Sans Bengali</em>). Until cached locally by the service worker on your device,
+            your browser sends font requests to Google Fonts servers, which may log standard
+            connection details like IP address and user-agent.
           </li>
           <li>
-            <strong>Revoking Google Access:</strong> You can revoke Amar Bari's
-            Google Drive access at any time from your Google Account settings at
+            <strong>Google Sign-In / Firebase &amp; Google Drive API:</strong> Contacted
+            <strong>only</strong> when you explicitly use the optional Google Drive Backup or
+            Restore feature.
+          </li>
+        </ul>
+
+        <h2>9. How to Export and Restore Your Information</h2>
+        <ul>
+          <li>
+            <strong>Saving an Encrypted Backup File:</strong> Go to
+            <em>Settings → Encrypted Backup &amp; Safety → Save encrypted backup</em>. Choose
+            whether to include photos, pick your encryption secret (App PIN/Passphrase, a separate
+            10+ character Backup Password, or a 24-character Recovery Key), and download the
+            <code>.json</code> file to a safe folder or USB/cloud storage. (A discouraged
+            unencrypted JSON download option is available only after reading and confirming an
+            explicit privacy warning; you can also export monthly/yearly CSV and PDF reports.)
+          </li>
+          <li>
+            <strong>Saving to Google Drive:</strong> In <em>Settings → Encrypted Google Drive
+            Backup</em>, sign in with Google and tap <em>Encrypt &amp; back up to Drive now</em>.
+          </li>
+          <li>
+            <strong>Restoring a Backup:</strong> On a new phone or browser, choose
+            <em>Restore from backup file</em> or <em>Or restore from Google Drive</em> during Setup,
+            or use the Restore options in <em>Settings</em>. After entering the secret used to
+            encrypt that backup, Amar Bari checks the file for errors and shows the backup date,
+            size, version, photo status, and record summary before replacing current data.
+          </li>
+        </ul>
+
+        <h2>10. What Happens When You Clear Browser Data</h2>
+        <p>
+          Because Amar Bari keeps your records inside browser storage (<code>IndexedDB</code>),
+          clearing browser <strong>Site Data / Cookies &amp; site data</strong>, uninstalling the
+          browser app, resetting your phone, or using a Private / Incognito browser window and
+          closing it will <strong>permanently erase all local records, photos, and 7-day automatic
+          snapshots</strong>. Always keep a recent backup file saved outside the browser or in your
+          Google Drive before clearing browser data or changing phones.
+        </p>
+
+        <h2>11. Limitations of Browser-Based Offline Storage</h2>
+        <ul>
+          <li>
+            <strong>No Automatic Sync Across Devices:</strong> Data saved in one browser (for
+            example, Chrome on your phone) does not automatically appear in another browser (like
+            Safari) or on another device. To move data, export a backup and restore it on the other
+            device.
+          </li>
+          <li>
+            <strong>Storage Quota &amp; OS Cleanup:</strong> Browsers limit how much storage a web
+            app may use, especially when storing many photos. If your phone runs severely low on
+            free storage, the device's operating system or browser may clear cached site storage
+            unless persistent storage is kept by the browser. Amar Bari limits individual photo sizes
+            and warns you if device storage is full.
+          </li>
+          <li>
+            <strong>Online Features Still Need Internet:</strong> Daily ledger tracking works
+            offline once cached, but downloading the app the first time, loading uncached Google
+            Fonts, and using Google Drive Backup require an active internet connection.
+          </li>
+        </ul>
+
+        <h2>12. If You Forget Your App PIN or Passphrase</h2>
+        <p>
+          Amar Bari does not have user accounts, email password resets, or any hidden master key.
+          <strong>Nobody—including the developer—can unlock your local data if you forget your
+          PIN or passphrase.</strong>
+        </p>
+        <ul>
+          <li>
+            <strong>How to Reset:</strong> Tap
+            <em>Forgot PIN / Passphrase? Erase local data &amp; restore backup</em> on the lock
+            screen. Confirming erases the locked local database on that device so you can set a new
+            PIN/passphrase and restore from a saved backup.
+          </li>
+          <li>
+            <strong>Important Backup Secret Warning:</strong> To decrypt a saved backup file or
+            Google Drive backup, you must know the secret that was used to lock
+            <em>that specific backup</em>. If you encrypted your backups using your
+            <em>App PIN</em> and forget that same App PIN, those backups cannot be decrypted either.
+            For safest long-term recovery, encrypt important backups with a separate
+            <strong>Backup Password</strong> or write down a <strong>Recovery Key</strong> and
+            keep it safely offline.
+          </li>
+        </ul>
+
+        <h2>13. Deleting Data &amp; Revoking Permissions</h2>
+        <ul>
+          <li>
+            <strong>Delete Device Data:</strong> Tap <em>Settings → Erase all data &amp; start
+            fresh</em>, or clear site data in your browser settings.
+          </li>
+          <li>
+            <strong>Delete Google Drive Backups:</strong> Tap <em>Settings → Google Drive Backup →
+            Delete</em> next to any saved backup.
+          </li>
+          <li>
+            <strong>Revoke Google Permission:</strong> Remove Amar Bari anytime at
             <a
               href="https://myaccount.google.com/permissions"
               target="_blank"
@@ -271,24 +472,13 @@
               >myaccount.google.com/permissions</a
             >.
           </li>
-          <li>
-            <strong>Deleting Local Device Data:</strong> You can erase all data
-            stored on your device anytime via
-            <em>Settings → Erase all data &amp; start fresh</em>, or by clearing
-            site data in your browser settings.
-          </li>
         </ul>
 
-        <h2>6. Changes to This Policy</h2>
+        <h2>14. Changes &amp; Contact</h2>
         <p>
-          If this Privacy Policy is updated, the revised version and updated
-          effective date will be published on this page.
-        </p>
-
-        <h2>7. Contact</h2>
-        <p>
-          For privacy questions, support, or data deletion inquiries, please
-          email <a href="mailto:ssajarif@gmail.com">ssajarif@gmail.com</a>.
+          When this Privacy Policy is updated, the revised text and Effective Date will be posted
+          here. For privacy or data questions, email
+          <a href="mailto:ssajarif@gmail.com">ssajarif@gmail.com</a>.
         </p>
       </main>
     </div>

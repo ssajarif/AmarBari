@@ -854,6 +854,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           <p className="text-base text-[var(--text-secondary)]">
             {t(lang, 'appOverviewShort')}
           </p>
+          <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+            {t(lang, 'browserStorageNotice')}
+          </p>
           <p>
             <a
               href={`${import.meta.env.BASE_URL}privacy.html`}
