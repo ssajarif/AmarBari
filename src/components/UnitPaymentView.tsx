@@ -86,6 +86,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
   const [noteInput, setNoteInput] = useState('');
   const [receiptPhotoIds, setReceiptPhotoIds] = useState<string[]>([]);
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
 
   // Edit existing payment
   const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
@@ -115,6 +116,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
     setDateInput(getTodayDateKey());
     setNoteInput('');
     setReceiptPhotoIds([]);
+    setPaymentError('');
     setShowAddForm(true);
   };
 
@@ -123,6 +125,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
     const amt = toIntTaka(amountInput);
     if (amt <= 0) return;
     setSavingPayment(true);
+    setPaymentError('');
     try {
       await onAddPayment({
         leaseId: lease.id,
@@ -138,12 +141,21 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
       setShowAddForm(false);
       setNoteInput('');
       setReceiptPhotoIds([]);
+    } catch (err) {
+      setPaymentError(
+        err instanceof Error && err.name === 'StorageQuotaError'
+          ? t(lang, 'photoErrQuotaExceeded')
+          : err instanceof Error
+            ? err.message
+            : t(lang, 'restoreFailedError')
+      );
     } finally {
       setSavingPayment(false);
     }
   };
 
   const handleStartEditPayment = (p: Payment) => {
+    setPaymentError('');
     setEditingPayment(p);
     setEditAmount(String(p.amount));
     setEditDate(p.date);
@@ -157,6 +169,7 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
     const amt = toIntTaka(editAmount);
     if (amt <= 0) return;
     setSavingEditPayment(true);
+    setPaymentError('');
     try {
       await onUpdatePayment({
         ...editingPayment,
@@ -168,6 +181,14 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
         updatedAt: new Date().toISOString(),
       });
       setEditingPayment(null);
+    } catch (err) {
+      setPaymentError(
+        err instanceof Error && err.name === 'StorageQuotaError'
+          ? t(lang, 'photoErrQuotaExceeded')
+          : err instanceof Error
+            ? err.message
+            : t(lang, 'restoreFailedError')
+      );
     } finally {
       setSavingEditPayment(false);
     }
@@ -313,6 +334,14 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
           className="rounded-2xl border-2 border-[var(--accent-primary)] bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4 shadow-sm"
         >
           <h3 className="text-2xl font-bold">{t(lang, 'addPaymentBtn')}</h3>
+          {paymentError && (
+            <p
+              role="alert"
+              className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3 font-bold text-base"
+            >
+              {paymentError}
+            </p>
+          )}
 
           <div>
             <label className="block text-lg font-bold mb-2">
@@ -569,6 +598,14 @@ export const UnitPaymentView: React.FC<UnitPaymentViewProps> = ({
                   onSubmit={(e) => void handleSaveEditPayment(e)}
                   className="p-4 rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--bg-subtle)] space-y-3"
                 >
+                  {paymentError && (
+                    <p
+                      role="alert"
+                      className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3 font-bold text-base"
+                    >
+                      {paymentError}
+                    </p>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-base font-bold mb-1">

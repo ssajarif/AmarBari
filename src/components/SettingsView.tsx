@@ -1348,9 +1348,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
             .catch((err) =>
               setErrorBanner(
-                err instanceof BackupValidationError
-                  ? formatBackupValidationError(err, lang, 'restoreFailedError')
-                  : t(lang, 'restoreFailedError')
+                formatBackupValidationError(err, lang, 'restoreFailedError')
               )
             );
         }}
@@ -1455,9 +1453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
             .catch((err) =>
               setErrorBanner(
-                err instanceof BackupValidationError
-                  ? formatBackupValidationError(err, lang, 'restoreFailedError')
-                  : t(lang, 'restoreFailedError')
+                formatBackupValidationError(err, lang, 'restoreFailedError')
               )
             );
         }}

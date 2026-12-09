@@ -650,6 +650,7 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
   // 3. Validate Photos (before checking photo references from Tenants & Payments)
   let photos: PhotoAsset[] | undefined;
   const photoIds = new Set<string>();
+  let totalPhotoBytes = 0;
   if (rawPhotos !== undefined) {
     photos = [];
     for (const item of rawPhotos) {
@@ -693,6 +694,15 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
         });
       }
       const actualBytes = estimateBase64Bytes(match[2]);
+      if (actualBytes <= 0) {
+        throw new BackupValidationError({
+          code: 'invalid_photo',
+          store: 'photos',
+          recordId: id,
+          field: 'dataUrl',
+          message: `Photo "${id}" contains empty image data.`,
+        });
+      }
       if (actualBytes > BACKUP_LIMITS.MAX_SINGLE_PHOTO_BYTES) {
         throw new BackupValidationError({
           code: 'photo_too_large',
@@ -702,6 +712,16 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
           message: `Photo "${id}" exceeds maximum allowed photo size (${Math.round(
             BACKUP_LIMITS.MAX_SINGLE_PHOTO_BYTES / (1024 * 1024)
           )} MB).`,
+        });
+      }
+      totalPhotoBytes += actualBytes;
+      if (totalPhotoBytes > BACKUP_LIMITS.MAX_BACKUP_FILE_BYTES) {
+        throw new BackupValidationError({
+          code: 'file_too_large',
+          store: 'photos',
+          recordId: id,
+          field: 'dataUrl',
+          message: 'Combined photo data exceeds maximum allowed backup size.',
         });
       }
       const sizeBytes = item.sizeBytes;

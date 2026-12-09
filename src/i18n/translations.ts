@@ -1,9 +1,14 @@
+import { isStorageQuotaError } from '../db/indexedDb';
 import type { Language } from '../types/ledger';
 import {
   BackupValidationError,
   type BackupRecordCounts,
   type BackupValidationErrorCode,
 } from '../utils/backupValidation';
+import {
+  PhotoProcessingError,
+  type PhotoErrorCode,
+} from '../utils/photoCompression';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
@@ -475,6 +480,7 @@ export const STRINGS = {
     backupErrInvalidReference: 'This backup has broken links between buildings, units, tenants, leases, payments, or photos.',
     backupErrInvalidPhoto: 'A photo in this backup has an unsupported or invalid image format.',
     backupErrPhotoTooLarge: 'A photo in this backup exceeds the 2 MB single-photo size limit.',
+    storageQuotaRestoreError: 'Device storage is full and could not save this backup. Your previous data was kept safe. Free up space or try restoring a backup without photos.',
 
     // Incomplete / Corrupt Encryption State
     incompleteDbTitle: 'Device Encryption Not Complete',
@@ -582,6 +588,13 @@ export const STRINGS = {
     photoPrivacyHint: 'Camera and gallery only open when you tap here. Photos are shrunk and stay on your phone.',
     compressingPhoto: 'Shrinking photo...',
     viewPhoto: 'View photo',
+    photoErrEmpty: 'The selected photo file is empty.',
+    photoErrTooLarge: 'This photo is too large (maximum source size is 15 MB).',
+    photoErrUnsupportedType: 'Please choose a standard photo (JPG, PNG, WebP, GIF, or HEIC). SVG and non-image files are blocked.',
+    photoErrCorrupted: 'This photo file could not be opened or appears corrupted. Your existing records were not changed.',
+    photoErrDimensionsTooLarge: 'This photo resolution is too large to process safely on this device.',
+    photoErrOutputTooLarge: 'Compressed photo is still larger than the 2 MB storage limit.',
+    photoErrQuotaExceeded: 'Device storage is full and cannot save more photos. Free up browser/phone storage or delete unused data first.',
 
     // Phase 2: Call / WhatsApp / SMS
     callTenant: 'Call',
@@ -935,6 +948,7 @@ export const STRINGS = {
     backupErrInvalidReference: 'এই ব্যাকআপে বাড়ি, ইউনিট, ভাড়াটিয়া, পেমেন্ট বা ছবির সংযোগে অসঙ্গতি রয়েছে।',
     backupErrInvalidPhoto: 'এই ব্যাকআপের একটি ছবি সমর্থিত বা সঠিক ইমেজ ফরম্যাটে নেই।',
     backupErrPhotoTooLarge: 'এই ব্যাকআপের একটি ছবি সর্বোচ্চ ২ MB সীমা ছাড়িয়ে গেছে।',
+    storageQuotaRestoreError: 'ফোনের স্টোরেজ পূর্ণ থাকায় এই ব্যাকআপ সেভ করা যায়নি। আপনার আগের তথ্য নিরাপদ আছে। জায়গা খালি করুন অথবা ছবি ছাড়া ব্যাকআপ ফিরিয়ে আনুন।',
 
     incompleteDbTitle: 'ডিভাইস এনক্রিপশন সম্পন্ন হয়নি',
     incompleteDbBody: 'সঠিক এনক্রিপশন সেটআপ ছাড়া আগের তথ্য পাওয়া গেছে। ভাড়াটিয়ার NID, ছবি ও আর্থিক তথ্য সুরক্ষিত রাখতে অ্যাপ আনএনক্রিপ্টেড তথ্য খুলবে না।',
@@ -1036,6 +1050,13 @@ export const STRINGS = {
     photoPrivacyHint: 'এখানে চাপ দিলেই কেবল ক্যামেরা বা গ্যালারি খোলা হবে। ছবি ছোট করে আপনার ফোনেই রাখা হয়।',
     compressingPhoto: 'ছবি ছোট করা হচ্ছে...',
     viewPhoto: 'ছবি দেখুন',
+    photoErrEmpty: 'নির্বাচিত ছবির ফাইলটি খালি।',
+    photoErrTooLarge: 'এই ছবিটি অনেক বড় (সর্বোচ্চ ১৫ MB অনুমোদিত)।',
+    photoErrUnsupportedType: 'অনুগ্রহ করে সাধারণ ছবি দিন (JPG, PNG, WebP, GIF বা HEIC)। SVG বা অন্য ফাইল গ্রহণযোগ্য নয়।',
+    photoErrCorrupted: 'ছবিটি খোলা যাচ্ছে না বা নষ্ট হয়ে গেছে। আপনার আগের তথ্য অপরিবর্তিত রয়েছে।',
+    photoErrDimensionsTooLarge: 'এই ছবির রেজোলিউশন অনেক বেশি হওয়ায় ডিভাইসে নিরাপদে প্রসেস করা যাচ্ছে না।',
+    photoErrOutputTooLarge: 'ছোট করার পরও ছবিটি ২ MB সীমার চেয়ে বড় রয়ে গেছে।',
+    photoErrQuotaExceeded: 'ডিভাইসের স্টোরেজ পূর্ণ হয়ে গেছে। আরও ছবি যোগ করতে ফোনের জায়গা খালি করুন বা অপ্রয়োজনীয় তথ্য মুছুন।',
 
     callTenant: 'কল',
     whatsappTenant: 'হোয়াটসঅ্যাপ',
@@ -1114,11 +1135,34 @@ const VALIDATION_CODE_TO_KEY: Record<BackupValidationErrorCode, TranslationKeys>
   photo_too_large: 'backupErrPhotoTooLarge',
 };
 
+const PHOTO_ERROR_TO_KEY: Record<PhotoErrorCode, TranslationKeys> = {
+  empty_file: 'photoErrEmpty',
+  file_too_large: 'photoErrTooLarge',
+  unsupported_type: 'photoErrUnsupportedType',
+  corrupted_image: 'photoErrCorrupted',
+  dimensions_too_large: 'photoErrDimensionsTooLarge',
+  output_too_large: 'photoErrOutputTooLarge',
+  compression_failed: 'photoErrCorrupted',
+};
+
+export function formatPhotoError(err: unknown, lang: Language): string {
+  if (isStorageQuotaError(err)) {
+    return t(lang, 'photoErrQuotaExceeded');
+  }
+  if (err instanceof PhotoProcessingError) {
+    return t(lang, PHOTO_ERROR_TO_KEY[err.code] || 'photoErrCorrupted');
+  }
+  return t(lang, 'photoErrCorrupted');
+}
+
 export function formatBackupValidationError(
   err: unknown,
   lang: Language,
   fallbackKey: TranslationKeys = 'invalidBackupFile'
 ): string {
+  if (isStorageQuotaError(err)) {
+    return t(lang, 'storageQuotaRestoreError');
+  }
   if (err instanceof BackupValidationError) {
     const base = t(lang, VALIDATION_CODE_TO_KEY[err.code] || fallbackKey);
     const context = err.store

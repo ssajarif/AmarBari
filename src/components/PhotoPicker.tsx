@@ -1,8 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { Camera, Image as ImageIcon, Trash2, X, ZoomIn } from 'lucide-react';
 import type { Language, PhotoAsset } from '../types/ledger';
-import { compressImageFile, formatKb } from '../utils/photoCompression';
-import { t } from '../i18n/translations';
+import {
+  ALLOWED_PHOTO_ACCEPT,
+  compressImageFile,
+  formatKb,
+} from '../utils/photoCompression';
+import { formatPhotoError, t } from '../i18n/translations';
 
 interface PhotoLightboxProps {
   lang: Language;
@@ -79,8 +83,8 @@ export const PhotoPicker: React.FC<PhotoPickerProps> = ({
         const asset = await compressImageFile(file);
         await onAddPhoto(asset);
       }
-    } catch {
-      setError(t(lang, 'invalidBackupFile'));
+    } catch (err) {
+      setError(formatPhotoError(err, lang));
     } finally {
       setCompressing(false);
       if (cameraRef.current) cameraRef.current.value = '';
@@ -147,7 +151,7 @@ export const PhotoPicker: React.FC<PhotoPickerProps> = ({
           <input
             ref={cameraRef}
             type="file"
-            accept="image/*"
+            accept={ALLOWED_PHOTO_ACCEPT}
             capture="environment"
             className="hidden"
             onChange={(e) => void handleFiles(e.target.files)}
@@ -155,7 +159,7 @@ export const PhotoPicker: React.FC<PhotoPickerProps> = ({
           <input
             ref={galleryRef}
             type="file"
-            accept="image/*"
+            accept={ALLOWED_PHOTO_ACCEPT}
             multiple={maxPhotos > 1}
             className="hidden"
             onChange={(e) => void handleFiles(e.target.files)}

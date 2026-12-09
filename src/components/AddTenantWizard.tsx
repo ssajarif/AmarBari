@@ -111,6 +111,14 @@ export const AddTenantWizard: React.FC<AddTenantWizardProps> = ({
           permanentAddress: permanentAddress.trim(),
           photoId: photoId || undefined,
         });
+      } catch (err) {
+        setError(
+          err instanceof Error && err.name === 'StorageQuotaError'
+            ? t(lang, 'photoErrQuotaExceeded')
+            : err instanceof Error
+              ? err.message
+              : t(lang, 'requiredField')
+        );
       } finally {
         setSaving(false);
       }

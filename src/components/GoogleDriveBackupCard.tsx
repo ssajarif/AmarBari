@@ -179,7 +179,10 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         );
         return;
       }
-      if (err instanceof BackupValidationError) {
+      if (
+        err instanceof BackupValidationError ||
+        (err instanceof Error && err.name === 'StorageQuotaError')
+      ) {
         setErrorMsg(formatBackupValidationError(err, lang, fallbackKey));
         setErrorDetail(err.message);
         return;

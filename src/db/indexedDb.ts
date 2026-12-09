@@ -29,8 +29,92 @@ import {
   validateBackupPayload,
   type BackupRecordCounts,
 } from '../utils/backupValidation';
+import {
+  HARD_PHOTO_OUTPUT_BYTES,
+  PhotoProcessingError,
+} from '../utils/photoCompression';
 
 export type { BackupRecordCounts } from '../utils/backupValidation';
+
+export class StorageQuotaError extends Error {
+  readonly usageBytes?: number;
+  readonly quotaBytes?: number;
+
+  constructor(
+    message = 'Browser storage quota exceeded.',
+    usageBytes?: number,
+    quotaBytes?: number
+  ) {
+    super(message);
+    this.name = 'StorageQuotaError';
+    this.usageBytes = usageBytes;
+    this.quotaBytes = quotaBytes;
+  }
+}
+
+export function isStorageQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof StorageQuotaError) return true;
+  if (typeof err === 'object') {
+    const obj = err as { name?: unknown; code?: unknown; message?: unknown };
+    if (
+      obj.name === 'QuotaExceededError' ||
+      obj.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    ) {
+      return true;
+    }
+    if (obj.code === 22 || obj.code === 1014) {
+      return true;
+    }
+    if (
+      typeof obj.message === 'string' &&
+      /quotaexceeded|storage\s*quota|quota\s*exceeded|exceeded\s+the\s+quota/i.test(
+        obj.message
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeDbError(err: unknown, fallbackMessage: string): Error {
+  if (isStorageQuotaError(err)) {
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Device storage quota exceeded.';
+    return err instanceof StorageQuotaError ? err : new StorageQuotaError(msg);
+  }
+  if (err instanceof Error) return err;
+  return new Error(fallbackMessage);
+}
+
+export async function getStorageQuotaEstimate(): Promise<{
+  usageBytes: number;
+  quotaBytes: number;
+} | null> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.estimate === 'function'
+    ) {
+      const est = await navigator.storage.estimate();
+      if (
+        typeof est.usage === 'number' &&
+        typeof est.quota === 'number' &&
+        Number.isFinite(est.usage) &&
+        Number.isFinite(est.quota)
+      ) {
+        return { usageBytes: est.usage, quotaBytes: est.quota };
+      }
+    }
+  } catch {
+    // Ignore unsupported environments
+  }
+  return null;
+}
 
 const DB_NAME = 'amar-bari-db';
 const DB_VERSION = 3;
@@ -193,10 +277,29 @@ async function rawPutInStore<T>(
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).put(item);
+    let reqError: unknown = null;
+    try {
+      const req = tx.objectStore(storeName).put(item) as unknown as
+        | { onerror?: (() => void) | null; error?: unknown }
+        | undefined;
+      if (req && typeof req === 'object') {
+        req.onerror = () => {
+          reqError = req.error;
+        };
+      }
+    } catch (syncErr) {
+      reject(normalizeDbError(syncErr, 'IndexedDB write failed'));
+      return;
+    }
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+    tx.onerror = () =>
+      reject(
+        normalizeDbError(tx.error || reqError, 'IndexedDB write failed')
+      );
+    tx.onabort = () =>
+      reject(
+        normalizeDbError(reqError || tx.error, 'IndexedDB write aborted')
+      );
   });
 }
 
@@ -224,29 +327,62 @@ async function executeAtomicTransaction(
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeNames, 'readwrite');
-    if (nextPublicSettings) {
-      tx.objectStore('settings').put(sanitizePublicSettings(nextPublicSettings));
-    }
-    for (const op of ops) {
-      const store = tx.objectStore(op.storeName);
-      if (op.clear) {
-        store.clear();
+    let reqError: unknown = null;
+    const trackRequestError = (maybeReq: unknown) => {
+      if (maybeReq && typeof maybeReq === 'object') {
+        const req = maybeReq as {
+          onerror?: (() => void) | null;
+          error?: unknown;
+        };
+        req.onerror = () => {
+          if (!reqError && req.error) {
+            reqError = req.error;
+          }
+        };
       }
-      if (op.deleteIds) {
-        for (const id of op.deleteIds) {
-          store.delete(id);
+    };
+
+    try {
+      if (nextPublicSettings) {
+        trackRequestError(
+          tx.objectStore('settings').put(sanitizePublicSettings(nextPublicSettings))
+        );
+      }
+      for (const op of ops) {
+        const store = tx.objectStore(op.storeName);
+        if (op.clear) {
+          trackRequestError(store.clear());
+        }
+        if (op.deleteIds) {
+          for (const id of op.deleteIds) {
+            trackRequestError(store.delete(id));
+          }
+        }
+        if (op.putEnvelopes) {
+          for (const env of op.putEnvelopes) {
+            trackRequestError(store.put(env));
+          }
         }
       }
-      if (op.putEnvelopes) {
-        for (const env of op.putEnvelopes) {
-          store.put(env);
-        }
-      }
+    } catch (syncErr) {
+      reject(normalizeDbError(syncErr, 'Atomic IndexedDB transaction failed'));
+      return;
     }
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () =>
+      reject(
+        normalizeDbError(
+          reqError || tx.error,
+          'Atomic IndexedDB transaction failed'
+        )
+      );
     tx.onabort = () =>
-      reject(tx.error || new Error('Atomic IndexedDB transaction aborted'));
+      reject(
+        normalizeDbError(
+          reqError || tx.error,
+          'Atomic IndexedDB transaction aborted'
+        )
+      );
   });
 }
 
@@ -322,11 +458,51 @@ export async function getAllFromStore<T extends { id: string }>(
   );
 }
 
+function assertValidPhotoAssetForStorage(item: unknown): void {
+  if (!item || typeof item !== 'object') {
+    throw new PhotoProcessingError(
+      'corrupted_image',
+      'Photo asset record is invalid.'
+    );
+  }
+  const ph = item as Partial<PhotoAsset>;
+  if (typeof ph.id !== 'string' || ph.id.trim().length === 0) {
+    throw new PhotoProcessingError(
+      'corrupted_image',
+      'Photo asset is missing an identifier.'
+    );
+  }
+  if (
+    typeof ph.dataUrl !== 'string' ||
+    !/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(ph.dataUrl)
+  ) {
+    throw new PhotoProcessingError(
+      'unsupported_type',
+      'Photo asset must use a valid raster image data URL.'
+    );
+  }
+  if (
+    typeof ph.sizeBytes !== 'number' ||
+    !Number.isFinite(ph.sizeBytes) ||
+    ph.sizeBytes <= 0 ||
+    ph.sizeBytes > HARD_PHOTO_OUTPUT_BYTES ||
+    ph.dataUrl.length > Math.ceil(HARD_PHOTO_OUTPUT_BYTES * 1.45)
+  ) {
+    throw new PhotoProcessingError(
+      'output_too_large',
+      'Photo asset exceeds maximum allowed stored photo size (2 MB).'
+    );
+  }
+}
+
 export async function putInStore<T extends { id: string }>(
   storeName: EncryptedStoreName,
   item: T
 ): Promise<void> {
   await assertDatabaseUnlocked();
+  if (storeName === 'photos') {
+    assertValidPhotoAssetForStorage(item);
+  }
   const envelope = await encryptSensitiveRecord(storeName, item);
   await rawPutInStore(storeName, envelope);
 }
