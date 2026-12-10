@@ -98,6 +98,20 @@ import { ReceiptPreviewModal } from './components/ReceiptPreviewModal';
 import { ReportPrintModal } from './components/ReportPrintModal';
 import { BackupCryptoModal } from './components/BackupCryptoModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { QuickStartupGuideModal } from './components/QuickStartupGuideModal';
+import { DetailedUserGuideModal } from './components/DetailedUserGuideModal';
+import {
+  loadTutorialPreferences,
+  markQuickGuideCompleted,
+  markQuickGuideSkipped,
+  markQuickGuideStep,
+  restartDetailedGuideState,
+  restartQuickGuideState,
+  saveTutorialPreferences,
+  setDetailedGuideChapterState,
+  shouldAutoLaunchQuickGuide,
+  type TutorialPreferencesState,
+} from './utils/tutorialStorage';
 
 type MainTab = 'units' | 'monthly' | 'dashboard' | 'settings';
 
@@ -151,6 +165,12 @@ export default function App() {
     'monthly' | 'yearly' | null
   >(null);
   const [showJsonExportModal, setShowJsonExportModal] = useState(false);
+  const [tutorialPrefs, setTutorialPrefs] = useState<TutorialPreferencesState>(
+    () => loadTutorialPreferences()
+  );
+  const [showQuickGuide, setShowQuickGuide] = useState(false);
+  const [showDetailedGuide, setShowDetailedGuide] = useState(false);
+  const quickGuideAutoTriggeredRef = useRef(false);
   const backgroundTimestampRef = useRef<number | null>(null);
   const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
   const isOnline = useOnlineStatus();
@@ -183,6 +203,9 @@ export default function App() {
     setActiveReportModal(null);
     setUndoToast(null);
     setShowJsonExportModal(false);
+    setShowQuickGuide(false);
+    setShowDetailedGuide(false);
+    quickGuideAutoTriggeredRef.current = false;
     setIsLocked(true);
   }, []);
 
@@ -702,6 +725,9 @@ export default function App() {
     setActiveReportModal(null);
     setUndoToast(null);
     setShowJsonExportModal(false);
+    setShowQuickGuide(false);
+    setShowDetailedGuide(false);
+    quickGuideAutoTriggeredRef.current = false;
     setActiveTab('units');
     setHasOrphanDb(false);
     setIsLocked(false);
@@ -717,6 +743,99 @@ export default function App() {
       data.properties[0]
     );
   }, [data]);
+
+  // Auto-launch Quick Startup Guide once after initial setup (or resume if interrupted midway)
+  useEffect(() => {
+    if (
+      bootError ||
+      hasOrphanDb ||
+      isLocked ||
+      !publicSettings ||
+      !isEncryptionConfigured(publicSettings) ||
+      !data?.settings.setupCompleted ||
+      !activeProperty
+    ) {
+      return;
+    }
+    if (quickGuideAutoTriggeredRef.current) return;
+    quickGuideAutoTriggeredRef.current = true;
+
+    const latest = loadTutorialPreferences();
+    if (shouldAutoLaunchQuickGuide(latest)) {
+      const next =
+        latest.quickGuide.status === 'not_started'
+          ? saveTutorialPreferences(markQuickGuideStep(latest, 0, false))
+          : latest;
+      setTutorialPrefs(next);
+      setShowQuickGuide(true);
+    }
+  }, [
+    bootError,
+    hasOrphanDb,
+    isLocked,
+    publicSettings,
+    data?.settings.setupCompleted,
+    activeProperty,
+  ]);
+
+  const handleQuickGuideStepChange = useCallback(
+    (step: number, showingCompletion: boolean) => {
+      setTutorialPrefs((prev) =>
+        saveTutorialPreferences(markQuickGuideStep(prev, step, showingCompletion))
+      );
+    },
+    []
+  );
+
+  const handleSkipQuickGuide = useCallback(() => {
+    setShowQuickGuide(false);
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(markQuickGuideSkipped(prev))
+    );
+  }, []);
+
+  const handleFinishQuickGuide = useCallback(() => {
+    setShowQuickGuide(false);
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(markQuickGuideCompleted(prev))
+    );
+  }, []);
+
+  const handlePauseQuickGuideSession = useCallback(() => {
+    setShowQuickGuide(false);
+  }, []);
+
+  const handleRestartQuickGuide = useCallback(() => {
+    setShowDetailedGuide(false);
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(restartQuickGuideState(prev))
+    );
+    setShowQuickGuide(true);
+  }, []);
+
+  const handleOpenDetailedGuide = useCallback(() => {
+    setShowDetailedGuide(true);
+  }, []);
+
+  const handleOpenDetailedGuideFromQuick = useCallback(() => {
+    setShowQuickGuide(false);
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(markQuickGuideCompleted(prev))
+    );
+    setShowDetailedGuide(true);
+  }, []);
+
+  const handleSelectDetailedChapter = useCallback((chapterIndex: number) => {
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(setDetailedGuideChapterState(prev, chapterIndex))
+    );
+  }, []);
+
+  const handleRestartDetailedGuide = useCallback(() => {
+    setTutorialPrefs((prev) =>
+      saveTutorialPreferences(restartDetailedGuideState(prev))
+    );
+  }, []);
 
   const propertyUnits = useMemo(() => {
     if (!data || !activeProperty) return [];
@@ -1582,6 +1701,9 @@ export default function App() {
         onRestoreSnapshot={handleRestoreSnapshot}
         onLoadSample={handleLoadSample}
         onResetApp={handleResetApp}
+        tutorialPrefs={tutorialPrefs}
+        onRestartQuickGuide={handleRestartQuickGuide}
+        onOpenDetailedGuide={handleOpenDetailedGuide}
       />
     );
   };
@@ -1838,6 +1960,29 @@ export default function App() {
         onCancel={() => setShowJsonExportModal(false)}
         onConfirmEncrypt={handleExportEncryptedJson}
         onConfirmUnencryptedJson={handleExportUnencryptedJson}
+      />
+
+      <QuickStartupGuideModal
+        open={showQuickGuide}
+        lang={lang}
+        banglaNumerals={bn}
+        currentStep={tutorialPrefs.quickGuide.currentStep}
+        showingCompletion={tutorialPrefs.quickGuide.showingCompletion}
+        onStepChange={handleQuickGuideStepChange}
+        onSkip={handleSkipQuickGuide}
+        onFinish={handleFinishQuickGuide}
+        onPauseSession={handlePauseQuickGuideSession}
+        onOpenDetailedGuide={handleOpenDetailedGuideFromQuick}
+      />
+
+      <DetailedUserGuideModal
+        open={showDetailedGuide}
+        lang={lang}
+        banglaNumerals={bn}
+        currentChapter={tutorialPrefs.detailedGuide.currentChapter}
+        onSelectChapter={handleSelectDetailedChapter}
+        onRestartGuide={handleRestartDetailedGuide}
+        onClose={() => setShowDetailedGuide(false)}
       />
     </>
   );

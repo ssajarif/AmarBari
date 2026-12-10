@@ -1,18 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Building2,
   Check,
+  Compass,
   Download,
   Edit3,
   Eye,
   EyeOff,
   Fingerprint,
+  HelpCircle,
   History,
   KeyRound,
   Lock,
   Moon,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -60,6 +64,11 @@ import { BackupCryptoModal } from './BackupCryptoModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GoogleDriveBackupCard } from './GoogleDriveBackupCard';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  DETAILED_GUIDE_TOTAL_CHAPTERS,
+  QUICK_GUIDE_TOTAL_STEPS,
+  type TutorialPreferencesState,
+} from '../utils/tutorialStorage';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -97,6 +106,9 @@ interface SettingsViewProps {
   ) => Promise<void>;
   onLoadSample: () => Promise<void>;
   onResetApp: () => Promise<void>;
+  tutorialPrefs?: TutorialPreferencesState;
+  onRestartQuickGuide?: () => void;
+  onOpenDetailedGuide?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -121,6 +133,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRestoreSnapshot,
   onLoadSample,
   onResetApp,
+  tutorialPrefs,
+  onRestartQuickGuide,
+  onOpenDetailedGuide,
 }) => {
   const lang = settings.language;
   const bn = settings.banglaNumerals;
@@ -482,6 +497,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
         </label>
       </div>
+
+      {/* Help & Tutorials */}
+      {(onRestartQuickGuide || onOpenDetailedGuide) && (
+        <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-3">
+              <HelpCircle
+                className="w-6 h-6 text-[var(--accent-primary)] shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-2xl font-bold">
+                {t(lang, 'tutorialsSectionTitle')}
+              </h2>
+            </div>
+            <p className="text-base text-[var(--text-secondary)] leading-relaxed">
+              {t(lang, 'tutorialsSectionHint')}
+            </p>
+            {tutorialPrefs && (
+              <p className="text-sm font-semibold text-[var(--text-secondary)] tabular-nums pt-1">
+                {tutorialPrefs.quickGuide.status === 'completed'
+                  ? t(lang, 'quickGuideStatusCompleted')
+                  : tutorialPrefs.quickGuide.status === 'skipped'
+                    ? t(lang, 'quickGuideStatusSkipped')
+                    : tutorialPrefs.quickGuide.status === 'in_progress'
+                      ? t(lang, 'quickGuideStatusInProgress')
+                          .replace(
+                            '{step}',
+                            formatNumber(
+                              tutorialPrefs.quickGuide.currentStep + 1,
+                              bn
+                            )
+                          )
+                          .replace(
+                            '{total}',
+                            formatNumber(QUICK_GUIDE_TOTAL_STEPS, bn)
+                          )
+                      : t(lang, 'quickGuideStatusNotStarted')}{' '}
+                ·{' '}
+                {t(lang, 'detailedGuideLastChapterNote')
+                  .replace(
+                    '{chapter}',
+                    formatNumber(
+                      tutorialPrefs.detailedGuide.currentChapter + 1,
+                      bn
+                    )
+                  )
+                  .replace(
+                    '{total}',
+                    formatNumber(DETAILED_GUIDE_TOTAL_CHAPTERS, bn)
+                  )}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {onRestartQuickGuide && (
+              <button
+                type="button"
+                onClick={onRestartQuickGuide}
+                className="min-h-[58px] px-5 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] text-[var(--text-primary)] font-bold text-base sm:text-lg flex items-center justify-center gap-2"
+              >
+                <Compass className="w-5 h-5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
+                <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t(lang, 'restartQuickGuideBtn')}</span>
+              </button>
+            )}
+
+            {onOpenDetailedGuide && (
+              <button
+                type="button"
+                onClick={onOpenDetailedGuide}
+                className="min-h-[58px] px-5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-text)] font-bold text-base sm:text-lg flex items-center justify-center gap-2"
+              >
+                <BookOpen className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>{t(lang, 'openDetailedGuideBtn')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* My Buildings (Multi-Property Manager) */}
       <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-5 sm:p-6 space-y-5">
