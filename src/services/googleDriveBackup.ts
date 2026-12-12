@@ -297,7 +297,7 @@ export async function uploadDriveBackup(
     parents: ['appDataFolder'],
     mimeType: 'application/json',
     appProperties: {
-      payloadVersion: String(envelope.payloadVersion ?? 3),
+      payloadVersion: String(envelope.payloadVersion ?? 4),
       includesPhotos: includesPhotosFlag ? 'true' : 'false',
       encrypted: 'AES-256-GCM',
     },

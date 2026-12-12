@@ -686,6 +686,48 @@ export const STRINGS = {
     detailedGuideRestart: 'Restart Guide',
     detailedGuidePreviewLabel: 'Screen Preview & Highlighted Controls',
     detailedGuideStepsLabel: 'Step-by-Step Instructions',
+
+    // Unit Custom Fields
+    addFieldAllUnitsBtn: 'Add field to all units',
+    addFieldAllUnitsTitle: 'Add field to all units',
+    addFieldUnitOnlyBtn: 'Add custom field to this unit only',
+    addFieldUnitOnlyTitle: 'Add custom field to this unit',
+    customFieldNameLabel: 'Field name',
+    customFieldPlaceholder: 'e.g., Electricity Meter No.',
+    addFieldConfirmBtn: 'Add field',
+    customInfoSectionTitle: 'Custom Information',
+    customInfoSectionHint:
+      'Utility meter numbers, account IDs, and unit notes stay with this unit even when tenants change.',
+    customInfoEmpty: 'No custom fields added yet.',
+    customFieldScopeAllUnits: 'All units',
+    customFieldScopeThisUnit: 'This unit only',
+    customFieldsBtn: 'Custom fields',
+    customFieldValuePlaceholder: 'Enter value...',
+    customFieldEmptyValue: 'Not set',
+    renameCustomFieldTitle: 'Rename custom field',
+    deleteCustomFieldBtn: 'Delete',
+    deleteCustomFieldTitle: 'Delete custom field',
+    confirmDeleteGlobalField:
+      'Delete global field "{name}"? This will permanently delete this field and all of its saved values across ALL units.',
+    confirmDeleteUnitField:
+      'Delete custom field "{name}" from unit "{unit}"? Only this unit\'s saved value will be removed.',
+    customFieldErrEmpty: 'Please enter a field name.',
+    customFieldErrTooLong: 'Field name is too long (maximum 80 characters).',
+    customFieldErrDuplicateGlobal:
+      'A global field named "{name}" already exists for all units.',
+    customFieldErrDuplicateUnit:
+      'This unit already has a custom field named "{name}".',
+    customFieldErrConflictsGlobal:
+      '"{name}" already exists as a global field and is already available in this unit.',
+    customFieldGlobalHint:
+      'Available on every existing and future unit with an independent value per unit.',
+    customFieldUnitHint: 'Applies only to unit "{unit}".',
+    backupCustomFieldsLabel: 'Unit Custom Fields',
+    backupCustomFieldsSummary: '{defs} fields · {vals} saved values',
+    restoreKeepExistingCustomFieldsNotice:
+      'This older backup does not contain unit custom fields. Matching unit custom fields and values ({count} records) currently on this device will stay preserved unless you opt in below.',
+    restoreDeleteExistingCustomFieldsCheckbox:
+      'Also delete existing unit custom fields on this device',
   },
   bn: {
     appName: 'আমার বাড়ি',
@@ -1180,6 +1222,48 @@ export const STRINGS = {
     detailedGuideRestart: 'শুরু থেকে পড়ুন',
     detailedGuidePreviewLabel: 'স্ক্রিন প্রিভিউ ও চিহ্নিত বাটন',
     detailedGuideStepsLabel: 'ধাপে ধাপে নির্দেশনা',
+
+    // Unit Custom Fields
+    addFieldAllUnitsBtn: 'সব ইউনিটে ফিল্ড যোগ করুন',
+    addFieldAllUnitsTitle: 'সব ইউনিটে ফিল্ড যোগ করুন',
+    addFieldUnitOnlyBtn: 'শুধু এই ইউনিটে কাস্টম ফিল্ড যোগ করুন',
+    addFieldUnitOnlyTitle: 'এই ইউনিটে কাস্টম ফিল্ড যোগ করুন',
+    customFieldNameLabel: 'ফিল্ডের নাম',
+    customFieldPlaceholder: 'যেমন: বিদ্যুৎ মিটার নম্বর',
+    addFieldConfirmBtn: 'ফিল্ড যোগ করুন',
+    customInfoSectionTitle: 'ইউনিটের অতিরিক্ত তথ্য',
+    customInfoSectionHint:
+      'বিদ্যুৎ মিটার, অ্যাকাউন্ট নম্বর এবং ইউনিট সংক্রান্ত তথ্য ভাড়াটিয়া পরিবর্তন হলেও ইউনিটের সাথেই সংরক্ষিত থাকে।',
+    customInfoEmpty: 'এখনও কোনো কাস্টম ফিল্ড যোগ করা হয়নি।',
+    customFieldScopeAllUnits: 'সব ইউনিট',
+    customFieldScopeThisUnit: 'শুধু এই ইউনিট',
+    customFieldsBtn: 'কাস্টম তথ্য',
+    customFieldValuePlaceholder: 'মান লিখুন...',
+    customFieldEmptyValue: 'দেওয়া হয়নি',
+    renameCustomFieldTitle: 'ফিল্ডের নাম পরিবর্তন করুন',
+    deleteCustomFieldBtn: 'মুছুন',
+    deleteCustomFieldTitle: 'কাস্টম ফিল্ড মুছুন',
+    confirmDeleteGlobalField:
+      '"{name}" গ্লোবাল ফিল্ডটি মুছে ফেলবেন? এর ফলে সব ইউনিটে সংরক্ষিত এই ফিল্ডের সব তথ্য স্থায়ীভাবে মুছে যাবে।',
+    confirmDeleteUnitField:
+      'ইউনিট "{unit}" থেকে "{name}" ফিল্ডটি মুছে ফেলবেন? শুধু এই ইউনিটের সংরক্ষিত মান মুছে যাবে।',
+    customFieldErrEmpty: 'অনুগ্রহ করে ফিল্ডের নাম লিখুন।',
+    customFieldErrTooLong: 'ফিল্ডের নাম অনেক বড় (সর্বোচ্চ ৮০ অক্ষর)।',
+    customFieldErrDuplicateGlobal:
+      '"{name}" নামে একটি গ্লোবাল ফিল্ড ইতিমধ্যেই সব ইউনিটের জন্য তৈরি আছে।',
+    customFieldErrDuplicateUnit:
+      'এই ইউনিটে "{name}" নামে একটি কাস্টম ফিল্ড ইতিমধ্যেই আছে।',
+    customFieldErrConflictsGlobal:
+      '"{name}" ইতিমধ্যেই একটি গ্লোবাল ফিল্ড হিসেবে আছে এবং এই ইউনিটেও পাওয়া যাচ্ছে।',
+    customFieldGlobalHint:
+      'বর্তমান ও ভবিষ্যতের সব ইউনিটে যুক্ত হবে এবং প্রতিটি ইউনিটে আলাদা মান রাখা যাবে।',
+    customFieldUnitHint: 'শুধু "{unit}" ইউনিটের জন্য প্রযোজ্য হবে।',
+    backupCustomFieldsLabel: 'ইউনিট কাস্টম তথ্য',
+    backupCustomFieldsSummary: '{defs}টি ফিল্ড · {vals}টি সংরক্ষিত মান',
+    restoreKeepExistingCustomFieldsNotice:
+      'এই পুরোনো ব্যাকআপে ইউনিটের কাস্টম তথ্য নেই। নিচে মুছে ফেলার অপশন চালু না করলে এই ডিভাইসে থাকা মিলে যাওয়া ইউনিটের কাস্টম ফিল্ড ও মান ({count}টি রেকর্ড) নিরাপদে সংরক্ষিত থাকবে।',
+    restoreDeleteExistingCustomFieldsCheckbox:
+      'এই ডিভাইসে থাকা ইউনিটের কাস্টম ফিল্ড ও মানও মুছে ফেলুন',
   },
 } as const;
 

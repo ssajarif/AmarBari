@@ -23,6 +23,9 @@ import type {
   MonthlyUnitLedger,
   PhotoAsset,
   TermsBreakdown,
+  UnitFieldDefinition,
+  UnitFieldScope,
+  UnitFieldValue,
 } from '../types/ledger';
 import {
   formatDateDDMMYYYY,
@@ -39,6 +42,7 @@ import {
 import { StatusBadge } from './StatusBadge';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PhotoLightboxModal } from './PhotoPicker';
+import { UnitCustomFieldsSection } from './UnitCustomFieldsSection';
 
 export interface CloseLeasePayload {
   moveOutDate: string;
@@ -55,6 +59,8 @@ interface UnitDetailViewProps {
   leaseTermsHistory: LeaseTermsHistory[];
   photosById: Map<string, PhotoAsset>;
   pastLeasesCount: number;
+  unitFieldDefinitions: UnitFieldDefinition[];
+  unitFieldValues: UnitFieldValue[];
   onBack: () => void;
   onEditTenant: () => void;
   onGoToPayment: () => void;
@@ -64,6 +70,18 @@ interface UnitDetailViewProps {
     leaseId: string,
     effectiveFromMonth: string,
     terms: TermsBreakdown
+  ) => Promise<void>;
+  onAddCustomField: (params: {
+    scope: UnitFieldScope;
+    unitId?: string;
+    name: string;
+  }) => Promise<void>;
+  onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
+  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onSaveCustomFieldValue: (
+    unitId: string,
+    fieldId: string,
+    value: string
   ) => Promise<void>;
 }
 
@@ -81,12 +99,18 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   leaseTermsHistory,
   photosById,
   pastLeasesCount,
+  unitFieldDefinitions,
+  unitFieldValues,
   onBack,
   onEditTenant,
   onGoToPayment,
   onOpenPastTenants,
   onCloseLease,
   onSaveNewTerms,
+  onAddCustomField,
+  onRenameCustomField,
+  onDeleteCustomField,
+  onSaveCustomFieldValue,
 }) => {
   const { unit, tenant, lease, terms } = ledger;
   const [showNid, setShowNid] = useState(false);
@@ -791,6 +815,18 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Unit-Level Custom Information Section (after existing unit/lease info) */}
+      <UnitCustomFieldsSection
+        lang={lang}
+        unit={unit}
+        definitions={unitFieldDefinitions}
+        values={unitFieldValues}
+        onAddCustomField={onAddCustomField}
+        onRenameCustomField={onRenameCustomField}
+        onDeleteCustomField={onDeleteCustomField}
+        onSaveCustomFieldValue={onSaveCustomFieldValue}
+      />
 
       <ConfirmDialog
         open={confirmCloseOpen}

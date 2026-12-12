@@ -942,6 +942,30 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                         banglaNumerals
                       ),
                     },
+                    ...(pendingMeta.hasCustomFieldsSection &&
+                    (pendingMeta.customFieldCounts.definitions > 0 ||
+                      pendingMeta.customFieldCounts.values > 0)
+                      ? [
+                          {
+                            label: t(lang, 'backupCustomFieldsLabel'),
+                            value: t(lang, 'backupCustomFieldsSummary')
+                              .replace(
+                                '{defs}',
+                                formatNumber(
+                                  pendingMeta.customFieldCounts.definitions,
+                                  banglaNumerals
+                                )
+                              )
+                              .replace(
+                                '{vals}',
+                                formatNumber(
+                                  pendingMeta.customFieldCounts.values,
+                                  banglaNumerals
+                                )
+                              ),
+                          },
+                        ]
+                      : []),
                   ]
                 : undefined
             }

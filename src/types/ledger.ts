@@ -1,3 +1,5 @@
+export const APP_VERSION = '1.4.0';
+
 export type Language = 'en' | 'bn';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -19,6 +21,26 @@ export interface Unit {
   name: string;
   sortOrder: number;
   isHidden: boolean;
+}
+
+export type UnitFieldScope = 'global' | 'unit';
+
+export interface UnitFieldDefinition {
+  id: string;
+  scope: UnitFieldScope;
+  unitId?: string;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnitFieldValue {
+  id: string;
+  unitId: string;
+  fieldId: string;
+  value: string;
+  updatedAt: string;
 }
 
 export interface Tenant {
@@ -185,6 +207,8 @@ export type AppSettings = PublicAppSettings & Omit<ProtectedAppMeta, 'id'>;
 
 export interface FullBackupPayload {
   version: number;
+  databaseSchemaVersion?: number;
+  appVersion?: string;
   exportedAt: string;
   includesPhotos?: boolean;
   properties: Property[];
@@ -195,6 +219,8 @@ export interface FullBackupPayload {
   monthlyCharges: MonthlyCharge[];
   payments: Payment[];
   photos?: PhotoAsset[];
+  unitFieldDefinitions?: UnitFieldDefinition[];
+  unitFieldValues?: UnitFieldValue[];
   settings: Partial<
     Pick<
       AppSettings,

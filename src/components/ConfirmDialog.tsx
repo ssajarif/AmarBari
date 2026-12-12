@@ -2,6 +2,12 @@ import React from 'react';
 import type { Language } from '../types/ledger';
 import { t } from '../i18n/translations';
 
+interface ConfirmCheckboxOption {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}
+
 interface ConfirmDialogProps {
   open: boolean;
   lang: Language;
@@ -11,11 +17,9 @@ interface ConfirmDialogProps {
   danger?: boolean;
   metadataItems?: Array<{ label: string; value: string }>;
   warningNotice?: string;
-  checkboxOption?: {
-    label: string;
-    checked: boolean;
-    onChange: (checked: boolean) => void;
-  };
+  warningNotices?: string[];
+  checkboxOption?: ConfirmCheckboxOption;
+  checkboxOptions?: ConfirmCheckboxOption[];
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -29,11 +33,22 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   danger = true,
   metadataItems,
   warningNotice,
+  warningNotices,
   checkboxOption,
+  checkboxOptions,
   onConfirm,
   onCancel,
 }) => {
   if (!open) return null;
+
+  const notices = [
+    ...(warningNotice ? [warningNotice] : []),
+    ...(warningNotices || []),
+  ];
+  const checkboxes = [
+    ...(checkboxOption ? [checkboxOption] : []),
+    ...(checkboxOptions || []),
+  ];
 
   return (
     <div
@@ -68,24 +83,34 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </dl>
         )}
 
-        {warningNotice && (
-          <div className="mb-4 rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3 text-sm font-semibold leading-relaxed">
-            {warningNotice}
+        {notices.map((notice, idx) => (
+          <div
+            key={idx}
+            className="mb-4 rounded-xl border border-[var(--status-partly-border)] bg-[var(--status-partly-bg)] text-[var(--status-partly-text)] p-3 text-sm font-semibold leading-relaxed"
+          >
+            {notice}
           </div>
-        )}
+        ))}
 
-        {checkboxOption && (
-          <label className="mb-5 min-h-[52px] flex items-start gap-3 p-3 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={checkboxOption.checked}
-              onChange={(e) => checkboxOption.onChange(e.target.checked)}
-              className="w-5 h-5 mt-0.5 accent-[var(--accent-primary)] shrink-0"
-            />
-            <span className="text-sm font-bold leading-snug">
-              {checkboxOption.label}
-            </span>
-          </label>
+        {checkboxes.length > 0 && (
+          <div className="mb-5 space-y-2.5">
+            {checkboxes.map((opt, idx) => (
+              <label
+                key={idx}
+                className="min-h-[52px] flex items-start gap-3 p-3 rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={opt.checked}
+                  onChange={(e) => opt.onChange(e.target.checked)}
+                  className="w-5 h-5 mt-0.5 accent-[var(--accent-primary)] shrink-0"
+                />
+                <span className="text-sm font-bold leading-snug">
+                  {opt.label}
+                </span>
+              </label>
+            ))}
+          </div>
         )}
 
         <div className="flex flex-wrap gap-3 justify-end">

@@ -18,8 +18,10 @@ import {
   createSnapshot,
   DEFAULT_PUBLIC_SETTINGS,
   DEFAULT_SETTINGS,
+  deleteCustomFieldDefinitionAtomic,
   deleteFromStore,
   deletePropertyCascadeAtomic,
+  deleteUnitCascadeAtomic,
   hasUnencryptedOrOrphanProtectedRecords,
   isEncryptionConfigured,
   loadAllAppData,
@@ -31,6 +33,7 @@ import {
   requestPersistentStorage,
   resetAllAppData,
   restoreFromBackupPayload,
+  restoreUnitCascadeAtomic,
   savePublicSettings,
   saveSettings,
   type AllAppData,
@@ -38,6 +41,11 @@ import {
   type RestoreBackupOptions,
 } from './db/indexedDb';
 import { validateBackupPayload } from './utils/backupValidation';
+import {
+  makeUnitFieldDefinitionId,
+  makeUnitFieldValueId,
+  validateCustomFieldName,
+} from './utils/unitCustomFields';
 import { buildSampleBuildingData } from './db/sampleData';
 import {
   buildPropertyDashboard,
@@ -68,6 +76,9 @@ import type {
   Tenant,
   TermsBreakdown,
   Unit,
+  UnitFieldDefinition,
+  UnitFieldScope,
+  UnitFieldValue,
 } from './types/ledger';
 import { buildYearlySummaryData } from './utils/reportExporter';
 import {
@@ -1081,6 +1092,12 @@ export default function App() {
     const orphanTenantIds = Array.from(candidateTenantIds).filter(
       (tId) => !remainingTenantIds.has(tId)
     );
+    const unitFieldDefinitionIds = data.unitFieldDefinitions
+      .filter((d) => d.scope === 'unit' && d.unitId && unitIdSet.has(d.unitId))
+      .map((d) => d.id);
+    const unitFieldValueIds = data.unitFieldValues
+      .filter((v) => unitIdSet.has(v.unitId))
+      .map((v) => v.id);
 
     const remainingProps = data.properties.filter((p) => p.id !== propertyId);
     const nextActiveId =
@@ -1096,6 +1113,8 @@ export default function App() {
       monthlyChargeIds,
       paymentIds,
       orphanTenantIds,
+      unitFieldDefinitionIds,
+      unitFieldValueIds,
       nextSettings: {
         ...data.settings,
         activePropertyId: nextActiveId,
@@ -1137,12 +1156,26 @@ export default function App() {
       'pre_action',
       `${data.settings.language === 'bn' ? 'ইউনিট মোছার আগে' : 'Before removing unit'} ${existing.name}`
     );
-    await deleteFromStore('units', unitId);
+    const deletedFieldDefs = data.unitFieldDefinitions.filter(
+      (d) => d.scope === 'unit' && d.unitId === unitId
+    );
+    const deletedFieldVals = data.unitFieldValues.filter(
+      (v) => v.unitId === unitId
+    );
+    await deleteUnitCascadeAtomic({
+      unitId,
+      unitFieldDefinitionIds: deletedFieldDefs.map((d) => d.id),
+      unitFieldValueIds: deletedFieldVals.map((v) => v.id),
+    });
     await reloadData();
     setUndoToast({
       message: `${existing.name} — ${t(data.settings.language, 'deletedNotice')}`,
       restore: async () => {
-        await putInStore('units', existing);
+        await restoreUnitCascadeAtomic({
+          unit: existing,
+          unitFieldDefinitions: deletedFieldDefs,
+          unitFieldValues: deletedFieldVals,
+        });
         await reloadData();
       },
     });
@@ -1162,6 +1195,99 @@ export default function App() {
         },
       });
     }
+  };
+
+  // Unit Custom Field Handlers
+  const handleAddCustomField = async (params: {
+    scope: UnitFieldScope;
+    unitId?: string;
+    name: string;
+  }) => {
+    const latest = await loadAllAppData();
+    const check = validateCustomFieldName({
+      scope: params.scope,
+      unitId: params.unitId,
+      rawName: params.name,
+      definitions: latest.unitFieldDefinitions,
+    });
+    if (!check.ok) {
+      throw new Error(check.errorCode);
+    }
+    const maxSort = latest.unitFieldDefinitions
+      .filter((d) =>
+        params.scope === 'global'
+          ? d.scope === 'global'
+          : d.scope === 'unit' && d.unitId === params.unitId
+      )
+      .reduce((max, d) => Math.max(max, d.sortOrder), -1);
+    const now = new Date().toISOString();
+    const def: UnitFieldDefinition = {
+      id: makeUnitFieldDefinitionId(),
+      scope: params.scope,
+      ...(params.scope === 'unit' && params.unitId
+        ? { unitId: params.unitId }
+        : {}),
+      name: check.trimmedName,
+      sortOrder: maxSort + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await putInStore('unitFieldDefinitions', def);
+    await reloadData();
+  };
+
+  const handleRenameCustomField = async (fieldId: string, newName: string) => {
+    const latest = await loadAllAppData();
+    const existing = latest.unitFieldDefinitions.find((d) => d.id === fieldId);
+    if (!existing) return;
+    const check = validateCustomFieldName({
+      scope: existing.scope,
+      unitId: existing.unitId,
+      rawName: newName,
+      definitions: latest.unitFieldDefinitions,
+      excludeFieldId: fieldId,
+    });
+    if (!check.ok) {
+      throw new Error(check.errorCode);
+    }
+    await putInStore('unitFieldDefinitions', {
+      ...existing,
+      name: check.trimmedName,
+      updatedAt: new Date().toISOString(),
+    });
+    await reloadData();
+  };
+
+  const handleDeleteCustomField = async (fieldId: string) => {
+    const latest = await loadAllAppData();
+    const valueIds = latest.unitFieldValues
+      .filter((v) => v.fieldId === fieldId)
+      .map((v) => v.id);
+    await deleteCustomFieldDefinitionAtomic({
+      definitionId: fieldId,
+      valueIds,
+    });
+    await reloadData();
+  };
+
+  const handleSaveCustomFieldValue = async (
+    unitId: string,
+    fieldId: string,
+    value: string
+  ) => {
+    const latest = await loadAllAppData();
+    const existing = latest.unitFieldValues.find(
+      (v) => v.unitId === unitId && v.fieldId === fieldId
+    );
+    const nextVal: UnitFieldValue = {
+      id: existing?.id || makeUnitFieldValueId(unitId, fieldId),
+      unitId,
+      fieldId,
+      value,
+      updatedAt: new Date().toISOString(),
+    };
+    await putInStore('unitFieldValues', nextVal);
+    await reloadData();
   };
 
   const handleSaveNewTenant = async (
@@ -1553,6 +1679,8 @@ export default function App() {
             leaseTermsHistory={leaseTerms}
             photosById={photosById}
             pastLeasesCount={pastLeaseCountByUnitId.get(ledger.unit.id) || 0}
+            unitFieldDefinitions={data.unitFieldDefinitions}
+            unitFieldValues={data.unitFieldValues}
             onBack={() => setSubScreen({ type: 'none' })}
             onEditTenant={() =>
               setSubScreen({
@@ -1569,6 +1697,10 @@ export default function App() {
               handleCloseLease(ledger.lease, ledger.unit.name, payload)
             }
             onSaveNewTerms={handleSaveNewTerms}
+            onAddCustomField={handleAddCustomField}
+            onRenameCustomField={handleRenameCustomField}
+            onDeleteCustomField={handleDeleteCustomField}
+            onSaveCustomFieldValue={handleSaveCustomFieldValue}
           />
         );
       }
@@ -1616,6 +1748,8 @@ export default function App() {
           ledgersByUnitId={selectedMonthLedgersByUnit}
           unitsWithHistory={unitsWithHistory}
           pastLeaseCountByUnitId={pastLeaseCountByUnitId}
+          unitFieldDefinitions={data.unitFieldDefinitions}
+          unitFieldValues={data.unitFieldValues}
           gridColumns={data.settings.gridColumns}
           onChangeGridColumns={(cols: GridColumns) =>
             void handleUpdateSettings({ gridColumns: cols })
@@ -1631,6 +1765,10 @@ export default function App() {
           onRenameUnit={handleRenameUnit}
           onDeleteUnit={handleDeleteUnit}
           onToggleHideUnit={handleToggleHideUnit}
+          onAddCustomField={handleAddCustomField}
+          onRenameCustomField={handleRenameCustomField}
+          onDeleteCustomField={handleDeleteCustomField}
+          onSaveCustomFieldValue={handleSaveCustomFieldValue}
         />
       );
     }
@@ -1687,6 +1825,8 @@ export default function App() {
         photoCount={photoStats.count}
         photosSizeBytes={photoStats.bytes}
         existingCounts={deviceCounts}
+        existingUnitFieldDefinitions={data.unitFieldDefinitions}
+        existingUnitFieldValues={data.unitFieldValues}
         onUpdateSettings={handleUpdateSettings}
         onUpdateLockSecret={handleUpdateLockSecret}
         onEnableWebAuthnUnlock={handleEnableWebAuthnUnlock}

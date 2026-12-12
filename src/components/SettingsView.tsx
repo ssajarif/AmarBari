@@ -32,6 +32,8 @@ import type {
   Property,
   ThemeMode,
   Unit,
+  UnitFieldDefinition,
+  UnitFieldValue,
 } from '../types/ledger';
 import {
   formatBackupCountsSummary,
@@ -78,6 +80,8 @@ interface SettingsViewProps {
   photoCount?: number;
   photosSizeBytes?: number;
   existingCounts?: BackupRecordCounts;
+  existingUnitFieldDefinitions?: UnitFieldDefinition[];
+  existingUnitFieldValues?: UnitFieldValue[];
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onUpdateLockSecret: (params: {
     currentSecret: string;
@@ -119,6 +123,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   photoCount = 0,
   photosSizeBytes = 0,
   existingCounts,
+  existingUnitFieldDefinitions = [],
+  existingUnitFieldValues = [],
   onUpdateSettings,
   onUpdateLockSecret,
   onEnableWebAuthnUnlock,
@@ -195,10 +201,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     null
   );
   const [clearPhotosOnImport, setClearPhotosOnImport] = useState(false);
+  const [clearCustomFieldsOnImport, setClearCustomFieldsOnImport] =
+    useState(false);
   const [pendingSnapshot, setPendingSnapshot] = useState<DataSnapshot | null>(
     null
   );
   const [clearPhotosOnSnapshot, setClearPhotosOnSnapshot] = useState(false);
+  const [clearCustomFieldsOnSnapshot, setClearCustomFieldsOnSnapshot] =
+    useState(false);
   const [confirmLoadSample, setConfirmLoadSample] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -339,12 +349,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       const validated = validateBackupPayload(parsed);
       setClearPhotosOnImport(false);
+      setClearCustomFieldsOnImport(false);
       setPendingImport(validated);
     } catch (err) {
       setErrorBanner(
         formatBackupValidationError(err, lang, 'invalidBackupFile')
       );
     }
+  };
+
+  const countMatchingExistingCustomFields = (payload: FullBackupPayload | null) => {
+    if (!payload) return 0;
+    const incomingUnitIds = new Set(payload.units.map((u) => u.id));
+    return (
+      existingUnitFieldDefinitions.filter(
+        (d) =>
+          d.scope === 'global' ||
+          (d.scope === 'unit' && d.unitId && incomingUnitIds.has(d.unitId))
+      ).length +
+      existingUnitFieldValues.filter((v) => incomingUnitIds.has(v.unitId)).length
+    );
   };
 
   const pendingImportMeta = pendingImport
@@ -361,6 +385,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     Boolean(pendingImportMeta) &&
     pendingImportMeta!.includesPhotos &&
     photoCount > 0;
+  const matchingImportCustomFieldsCount =
+    countMatchingExistingCustomFields(pendingImport);
+  const warnImportKeepCustomFields =
+    Boolean(pendingImportMeta) &&
+    !pendingImportMeta!.hasCustomFieldsSection &&
+    matchingImportCustomFieldsCount > 0;
+
+  const importWarningNotices: string[] = [];
+  if (warnImportPhotos) {
+    importWarningNotices.push(
+      t(lang, 'restoreKeepExistingPhotosNotice').replace(
+        '{count}',
+        formatNumber(photoCount, bn)
+      )
+    );
+  } else if (warnImportReplacePhotos && pendingImportMeta) {
+    importWarningNotices.push(
+      t(lang, 'restorePhotosWillReplaceNotice')
+        .replace('{incoming}', formatNumber(pendingImportMeta.photoCount, bn))
+        .replace('{existing}', formatNumber(photoCount, bn))
+    );
+  }
+  if (warnImportKeepCustomFields) {
+    importWarningNotices.push(
+      t(lang, 'restoreKeepExistingCustomFieldsNotice').replace(
+        '{count}',
+        formatNumber(matchingImportCustomFieldsCount, bn)
+      )
+    );
+  }
+  const importCheckboxOptions = [
+    ...(warnImportPhotos
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+            checked: clearPhotosOnImport,
+            onChange: setClearPhotosOnImport,
+          },
+        ]
+      : []),
+    ...(warnImportKeepCustomFields
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingCustomFieldsCheckbox'),
+            checked: clearCustomFieldsOnImport,
+            onChange: setClearCustomFieldsOnImport,
+          },
+        ]
+      : []),
+  ];
 
   const pendingSnapshotMeta = pendingSnapshot
     ? inspectBackupPayload(pendingSnapshot.payload)
@@ -376,6 +450,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     Boolean(pendingSnapshotMeta) &&
     pendingSnapshotMeta!.includesPhotos &&
     photoCount > 0;
+  const matchingSnapshotCustomFieldsCount = countMatchingExistingCustomFields(
+    pendingSnapshot ? pendingSnapshot.payload : null
+  );
+  const warnSnapshotKeepCustomFields =
+    Boolean(pendingSnapshotMeta) &&
+    !pendingSnapshotMeta!.hasCustomFieldsSection &&
+    matchingSnapshotCustomFieldsCount > 0;
+
+  const snapshotWarningNotices: string[] = [];
+  if (warnSnapshotPhotos) {
+    snapshotWarningNotices.push(
+      t(lang, 'restoreKeepExistingPhotosNotice').replace(
+        '{count}',
+        formatNumber(photoCount, bn)
+      )
+    );
+  } else if (warnSnapshotReplacePhotos && pendingSnapshotMeta) {
+    snapshotWarningNotices.push(
+      t(lang, 'restorePhotosWillReplaceNotice')
+        .replace('{incoming}', formatNumber(pendingSnapshotMeta.photoCount, bn))
+        .replace('{existing}', formatNumber(photoCount, bn))
+    );
+  }
+  if (warnSnapshotKeepCustomFields) {
+    snapshotWarningNotices.push(
+      t(lang, 'restoreKeepExistingCustomFieldsNotice').replace(
+        '{count}',
+        formatNumber(matchingSnapshotCustomFieldsCount, bn)
+      )
+    );
+  }
+  const snapshotCheckboxOptions = [
+    ...(warnSnapshotPhotos
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+            checked: clearPhotosOnSnapshot,
+            onChange: setClearPhotosOnSnapshot,
+          },
+        ]
+      : []),
+    ...(warnSnapshotKeepCustomFields
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingCustomFieldsCheckbox'),
+            checked: clearCustomFieldsOnSnapshot,
+            onChange: setClearCustomFieldsOnSnapshot,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="space-y-6">
@@ -1248,6 +1373,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           existingPhotoCount={photoCount}
           existingPhotosSizeBytes={photosSizeBytes}
           existingCounts={currentDeviceCounts}
+          existingUnitFieldDefinitions={existingUnitFieldDefinitions}
+          existingUnitFieldValues={existingUnitFieldValues}
           onDriveBackupSaved={(iso) =>
             onUpdateSettings({ lastDriveBackupAt: iso })
           }
@@ -1294,6 +1421,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="button"
                       onClick={() => {
                         setClearPhotosOnSnapshot(false);
+                        setClearCustomFieldsOnSnapshot(false);
                         setPendingSnapshot(snap);
                       }}
                       className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-bold text-base"
@@ -1397,6 +1525,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     bn
                   ),
                 },
+                ...(pendingImportMeta.hasCustomFieldsSection &&
+                (pendingImportMeta.customFieldCounts.definitions > 0 ||
+                  pendingImportMeta.customFieldCounts.values > 0)
+                  ? [
+                      {
+                        label: t(lang, 'backupCustomFieldsLabel'),
+                        value: t(lang, 'backupCustomFieldsSummary')
+                          .replace(
+                            '{defs}',
+                            formatNumber(
+                              pendingImportMeta.customFieldCounts.definitions,
+                              bn
+                            )
+                          )
+                          .replace(
+                            '{vals}',
+                            formatNumber(
+                              pendingImportMeta.customFieldCounts.values,
+                              bn
+                            )
+                          ),
+                      },
+                    ]
+                  : []),
                 {
                   label: t(lang, 'deviceWillBeReplacedLabel'),
                   value: formatBackupCountsSummary(
@@ -1408,44 +1560,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ]
             : undefined
         }
-        warningNotice={
-          warnImportPhotos
-            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
-                '{count}',
-                formatNumber(photoCount, bn)
-              )
-            : warnImportReplacePhotos && pendingImportMeta
-              ? t(lang, 'restorePhotosWillReplaceNotice')
-                  .replace(
-                    '{incoming}',
-                    formatNumber(pendingImportMeta.photoCount, bn)
-                  )
-                  .replace('{existing}', formatNumber(photoCount, bn))
-              : undefined
-        }
-        checkboxOption={
-          warnImportPhotos
-            ? {
-                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
-                checked: clearPhotosOnImport,
-                onChange: setClearPhotosOnImport,
-              }
-            : undefined
-        }
+        warningNotices={importWarningNotices}
+        checkboxOptions={importCheckboxOptions}
         onCancel={() => {
           setPendingImport(null);
           setClearPhotosOnImport(false);
+          setClearCustomFieldsOnImport(false);
         }}
         onConfirm={() => {
           if (!pendingImport) return;
           const payload = pendingImport;
           const clearPhotos = clearPhotosOnImport;
+          const clearCustomFields = clearCustomFieldsOnImport;
           setPendingImport(null);
           setClearPhotosOnImport(false);
+          setClearCustomFieldsOnImport(false);
           setErrorBanner('');
           setStatusBanner('');
           void onImportBackup(payload, {
             clearExistingPhotosIfMissing: clearPhotos,
+            clearExistingCustomFieldsIfMissing: clearCustomFields,
           })
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
             .catch((err) =>
@@ -1502,6 +1636,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     bn
                   ),
                 },
+                ...(pendingSnapshotMeta.hasCustomFieldsSection &&
+                (pendingSnapshotMeta.customFieldCounts.definitions > 0 ||
+                  pendingSnapshotMeta.customFieldCounts.values > 0)
+                  ? [
+                      {
+                        label: t(lang, 'backupCustomFieldsLabel'),
+                        value: t(lang, 'backupCustomFieldsSummary')
+                          .replace(
+                            '{defs}',
+                            formatNumber(
+                              pendingSnapshotMeta.customFieldCounts.definitions,
+                              bn
+                            )
+                          )
+                          .replace(
+                            '{vals}',
+                            formatNumber(
+                              pendingSnapshotMeta.customFieldCounts.values,
+                              bn
+                            )
+                          ),
+                      },
+                    ]
+                  : []),
                 {
                   label: t(lang, 'deviceWillBeReplacedLabel'),
                   value: formatBackupCountsSummary(
@@ -1513,44 +1671,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ]
             : undefined
         }
-        warningNotice={
-          warnSnapshotPhotos
-            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
-                '{count}',
-                formatNumber(photoCount, bn)
-              )
-            : warnSnapshotReplacePhotos && pendingSnapshotMeta
-              ? t(lang, 'restorePhotosWillReplaceNotice')
-                  .replace(
-                    '{incoming}',
-                    formatNumber(pendingSnapshotMeta.photoCount, bn)
-                  )
-                  .replace('{existing}', formatNumber(photoCount, bn))
-              : undefined
-        }
-        checkboxOption={
-          warnSnapshotPhotos
-            ? {
-                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
-                checked: clearPhotosOnSnapshot,
-                onChange: setClearPhotosOnSnapshot,
-              }
-            : undefined
-        }
+        warningNotices={snapshotWarningNotices}
+        checkboxOptions={snapshotCheckboxOptions}
         onCancel={() => {
           setPendingSnapshot(null);
           setClearPhotosOnSnapshot(false);
+          setClearCustomFieldsOnSnapshot(false);
         }}
         onConfirm={() => {
           if (!pendingSnapshot) return;
           const snap = pendingSnapshot;
           const clearPhotos = clearPhotosOnSnapshot;
+          const clearCustomFields = clearCustomFieldsOnSnapshot;
           setPendingSnapshot(null);
           setClearPhotosOnSnapshot(false);
+          setClearCustomFieldsOnSnapshot(false);
           setErrorBanner('');
           setStatusBanner('');
           void onRestoreSnapshot(snap, {
             clearExistingPhotosIfMissing: clearPhotos,
+            clearExistingCustomFieldsIfMissing: clearCustomFields,
           })
             .then(() => setStatusBanner(t(lang, 'backupRestoredSuccess')))
             .catch((err) =>
@@ -1621,6 +1761,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           setPendingEncryptedImport(null);
           setPendingEncryptedSizeBytes(undefined);
           setClearPhotosOnImport(false);
+          setClearCustomFieldsOnImport(false);
           setPendingImport(decrypted);
         }}
       />

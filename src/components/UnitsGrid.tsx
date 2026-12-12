@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Settings2,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -18,6 +19,9 @@ import type {
   Language,
   MonthlyUnitLedger,
   Unit,
+  UnitFieldDefinition,
+  UnitFieldScope,
+  UnitFieldValue,
 } from '../types/ledger';
 import {
   formatMonthLabel,
@@ -28,6 +32,11 @@ import {
 } from '../i18n/translations';
 import { StatusBadge } from './StatusBadge';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  AddCustomFieldDialog,
+  UnitCustomFieldsModal,
+} from './UnitCustomFieldsSection';
+import { getFieldsForUnit } from '../utils/unitCustomFields';
 
 interface UnitsGridProps {
   lang: Language;
@@ -40,6 +49,8 @@ interface UnitsGridProps {
   ledgersByUnitId: Map<string, MonthlyUnitLedger>;
   unitsWithHistory: Set<string>;
   pastLeaseCountByUnitId: Map<string, number>;
+  unitFieldDefinitions: UnitFieldDefinition[];
+  unitFieldValues: UnitFieldValue[];
   gridColumns: GridColumns;
   onChangeGridColumns: (cols: GridColumns) => void;
   onSelectOccupiedUnit: (unitId: string) => void;
@@ -49,6 +60,18 @@ interface UnitsGridProps {
   onRenameUnit: (unitId: string, newName: string) => Promise<void>;
   onDeleteUnit: (unitId: string) => Promise<void>;
   onToggleHideUnit: (unitId: string, hidden: boolean) => Promise<void>;
+  onAddCustomField: (params: {
+    scope: UnitFieldScope;
+    unitId?: string;
+    name: string;
+  }) => Promise<void>;
+  onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
+  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onSaveCustomFieldValue: (
+    unitId: string,
+    fieldId: string,
+    value: string
+  ) => Promise<void>;
 }
 
 const MIN_COLS = 1;
@@ -70,6 +93,8 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
   ledgersByUnitId,
   unitsWithHistory,
   pastLeaseCountByUnitId,
+  unitFieldDefinitions,
+  unitFieldValues,
   gridColumns,
   onChangeGridColumns,
   onSelectOccupiedUnit,
@@ -79,6 +104,10 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
   onRenameUnit,
   onDeleteUnit,
   onToggleHideUnit,
+  onAddCustomField,
+  onRenameCustomField,
+  onDeleteCustomField,
+  onSaveCustomFieldValue,
 }) => {
   const safeCols = clampCols(gridColumns || 3);
   const [colsInput, setColsInput] = useState(String(safeCols));
@@ -96,6 +125,15 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
   // Rename modal
   const [renamingUnit, setRenamingUnit] = useState<Unit | null>(null);
   const [renameValue, setRenameValue] = useState('');
+
+  // Custom fields modals
+  const [showAddGlobalFieldModal, setShowAddGlobalFieldModal] = useState(false);
+  const [managingFieldsUnitId, setManagingFieldsUnitId] = useState<
+    string | null
+  >(null);
+  const managingFieldsUnit = managingFieldsUnitId
+    ? units.find((u) => u.id === managingFieldsUnitId) || null
+    : null;
 
   // Confirm delete / hide
   const [confirmUnitAction, setConfirmUnitAction] = useState<{
@@ -376,6 +414,26 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
                 <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] flex flex-col gap-2">
                   <button
                     type="button"
+                    onClick={() => setManagingFieldsUnitId(unit.id)}
+                    className="w-full min-h-[52px] px-2 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-sm sm:text-base flex items-center justify-center gap-1.5"
+                  >
+                    <SlidersHorizontal
+                      className="w-4 h-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {t(lang, 'customFieldsBtn')}
+                      {getFieldsForUnit(unit.id, unitFieldDefinitions).length > 0
+                        ? ` (${formatNumber(
+                            getFieldsForUnit(unit.id, unitFieldDefinitions).length,
+                            banglaNumerals
+                          )})`
+                        : ''}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => {
                       setRenamingUnit(unit);
                       setRenameValue(unit.name);
@@ -431,48 +489,59 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
         </p>
       )}
 
-      {/* Bottom Toolbar: Per-row number box with up/down arrows + Add & Manage units */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <label
-            htmlFor="units-per-row-input"
-            className="text-lg font-bold mr-1"
-          >
-            {t(lang, 'gridPerRow')}
-          </label>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safeCols <= MIN_COLS}
-              onClick={() => handleStepCols(-1)}
-              aria-label={t(lang, 'decreasePerRow')}
-              className="min-h-[56px] min-w-[56px] px-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold flex items-center justify-center disabled:opacity-45"
+      {/* Bottom Toolbar: Per-row number box + Add field to all units + Add & Manage units */}
+      <div className="rounded-2xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-4 flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col items-start gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="units-per-row-input"
+              className="text-lg font-bold mr-1"
             >
-              <ChevronDown className="w-6 h-6" aria-hidden="true" />
-            </button>
+              {t(lang, 'gridPerRow')}
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeCols <= MIN_COLS}
+                onClick={() => handleStepCols(-1)}
+                aria-label={t(lang, 'decreasePerRow')}
+                className="min-h-[56px] min-w-[56px] px-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold flex items-center justify-center disabled:opacity-45"
+              >
+                <ChevronDown className="w-6 h-6" aria-hidden="true" />
+              </button>
 
-            <input
-              id="units-per-row-input"
-              type="number"
-              inputMode="numeric"
-              min={MIN_COLS}
-              max={MAX_COLS}
-              value={colsInput}
-              onChange={(e) => handleColsInputChange(e.target.value)}
-              onBlur={handleColsBlur}
-              className="w-20 min-h-[56px] px-2 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-center text-2xl font-bold tabular-nums"
-            />
+              <input
+                id="units-per-row-input"
+                type="number"
+                inputMode="numeric"
+                min={MIN_COLS}
+                max={MAX_COLS}
+                value={colsInput}
+                onChange={(e) => handleColsInputChange(e.target.value)}
+                onBlur={handleColsBlur}
+                className="w-20 min-h-[56px] px-2 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-center text-2xl font-bold tabular-nums"
+              />
 
-            <button
-              type="button"
-              disabled={safeCols >= MAX_COLS}
-              onClick={() => handleStepCols(1)}
-              aria-label={t(lang, 'increasePerRow')}
-              className="min-h-[56px] min-w-[56px] px-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold flex items-center justify-center disabled:opacity-45"
-            >
-              <ChevronUp className="w-6 h-6" aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                disabled={safeCols >= MAX_COLS}
+                onClick={() => handleStepCols(1)}
+                aria-label={t(lang, 'increasePerRow')}
+                className="min-h-[56px] min-w-[56px] px-3 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold flex items-center justify-center disabled:opacity-45"
+              >
+                <ChevronUp className="w-6 h-6" aria-hidden="true" />
+              </button>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAddGlobalFieldModal(true)}
+            className="min-h-[56px] px-4 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-base sm:text-lg flex items-center gap-2"
+          >
+            <Plus className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'addFieldAllUnitsBtn')}</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -627,6 +696,30 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
             void onDeleteUnit(target.unit.id);
           }
         }}
+      />
+
+      {/* Global Custom Field Modal ("Add field to all units") */}
+      <AddCustomFieldDialog
+        open={showAddGlobalFieldModal}
+        lang={lang}
+        scope="global"
+        definitions={unitFieldDefinitions}
+        onClose={() => setShowAddGlobalFieldModal(false)}
+        onAdd={onAddCustomField}
+      />
+
+      {/* Manage Units -> Unit Custom Information Modal (for occupied OR vacant units) */}
+      <UnitCustomFieldsModal
+        open={!!managingFieldsUnit}
+        lang={lang}
+        unit={managingFieldsUnit}
+        definitions={unitFieldDefinitions}
+        values={unitFieldValues}
+        onClose={() => setManagingFieldsUnitId(null)}
+        onAddCustomField={onAddCustomField}
+        onRenameCustomField={onRenameCustomField}
+        onDeleteCustomField={onDeleteCustomField}
+        onSaveCustomFieldValue={onSaveCustomFieldValue}
       />
     </div>
   );

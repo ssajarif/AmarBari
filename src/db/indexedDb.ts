@@ -1,18 +1,21 @@
-import type {
-  AppSettings,
-  DataSnapshot,
-  EncryptedRecordEnvelope,
-  FullBackupPayload,
-  Lease,
-  LeaseTermsHistory,
-  MonthlyCharge,
-  Payment,
-  PhotoAsset,
-  Property,
-  ProtectedAppMeta,
-  PublicAppSettings,
-  Tenant,
-  Unit,
+import {
+  APP_VERSION,
+  type AppSettings,
+  type DataSnapshot,
+  type EncryptedRecordEnvelope,
+  type FullBackupPayload,
+  type Lease,
+  type LeaseTermsHistory,
+  type MonthlyCharge,
+  type Payment,
+  type PhotoAsset,
+  type Property,
+  type ProtectedAppMeta,
+  type PublicAppSettings,
+  type Tenant,
+  type Unit,
+  type UnitFieldDefinition,
+  type UnitFieldValue,
 } from '../types/ledger';
 import {
   clearActiveEncryptionKey,
@@ -26,13 +29,15 @@ import {
   parseStoredPinCredential,
 } from '../utils/security';
 import {
-  validateBackupPayload,
+  hasBackupCustomFieldsSection,
+  migrateBackupPayloadToV4,
   type BackupRecordCounts,
 } from '../utils/backupValidation';
 import {
   HARD_PHOTO_OUTPUT_BYTES,
   PhotoProcessingError,
 } from '../utils/photoCompression';
+import { sortUnitFieldDefinitions } from '../utils/unitCustomFields';
 
 export type { BackupRecordCounts } from '../utils/backupValidation';
 
@@ -117,7 +122,7 @@ export async function getStorageQuotaEstimate(): Promise<{
 }
 
 const DB_NAME = 'amar-bari-db';
-const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 export const ENCRYPTED_STORES = [
   'properties',
@@ -128,6 +133,8 @@ export const ENCRYPTED_STORES = [
   'monthlyCharges',
   'payments',
   'photos',
+  'unitFieldDefinitions',
+  'unitFieldValues',
   'snapshots',
   'protectedMeta',
 ] as const;
@@ -172,6 +179,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+/**
+ * Clears the cached IndexedDB connection handle (used cleanly in tests after
+ * simulating an older DB version upgrade).
+ */
+export function resetCachedDbConnection(): void {
+  dbPromise = null;
+}
 
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -622,6 +637,8 @@ export interface AllAppData {
   monthlyCharges: MonthlyCharge[];
   payments: Payment[];
   photos: PhotoAsset[];
+  unitFieldDefinitions: UnitFieldDefinition[];
+  unitFieldValues: UnitFieldValue[];
   snapshots: DataSnapshot[];
   settings: AppSettings;
 }
@@ -637,6 +654,8 @@ export async function loadAllAppData(): Promise<AllAppData> {
     monthlyCharges,
     payments,
     photos,
+    unitFieldDefinitions,
+    unitFieldValues,
     snapshots,
     settings,
   ] = await Promise.all([
@@ -648,6 +667,8 @@ export async function loadAllAppData(): Promise<AllAppData> {
     getAllFromStore<MonthlyCharge>('monthlyCharges'),
     getAllFromStore<Payment>('payments'),
     getAllFromStore<PhotoAsset>('photos'),
+    getAllFromStore<UnitFieldDefinition>('unitFieldDefinitions'),
+    getAllFromStore<UnitFieldValue>('unitFieldValues'),
     getAllFromStore<DataSnapshot>('snapshots'),
     loadSettings(),
   ]);
@@ -661,6 +682,8 @@ export async function loadAllAppData(): Promise<AllAppData> {
     monthlyCharges,
     payments,
     photos,
+    unitFieldDefinitions: sortUnitFieldDefinitions(unitFieldDefinitions),
+    unitFieldValues,
     snapshots: snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     settings,
   };
@@ -737,6 +760,8 @@ export async function loadSampleBuildingAtomic(params: {
       { storeName: 'monthlyCharges', clear: true },
       { storeName: 'payments', clear: true, putEnvelopes: paymentEnvs },
       { storeName: 'photos', clear: true },
+      { storeName: 'unitFieldDefinitions', clear: true },
+      { storeName: 'unitFieldValues', clear: true },
       { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
     ],
     publicPart
@@ -751,6 +776,8 @@ export async function deletePropertyCascadeAtomic(params: {
   monthlyChargeIds: string[];
   paymentIds: string[];
   orphanTenantIds: string[];
+  unitFieldDefinitionIds?: string[];
+  unitFieldValueIds?: string[];
   nextSettings: AppSettings;
 }): Promise<void> {
   await assertDatabaseUnlocked();
@@ -766,19 +793,87 @@ export async function deletePropertyCascadeAtomic(params: {
       { storeName: 'monthlyCharges', deleteIds: params.monthlyChargeIds },
       { storeName: 'payments', deleteIds: params.paymentIds },
       { storeName: 'tenants', deleteIds: params.orphanTenantIds },
+      {
+        storeName: 'unitFieldDefinitions',
+        deleteIds: params.unitFieldDefinitionIds || [],
+      },
+      {
+        storeName: 'unitFieldValues',
+        deleteIds: params.unitFieldValueIds || [],
+      },
       { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
     ],
     publicPart
   );
 }
 
-export const CURRENT_BACKUP_VERSION = 3;
+export async function deleteUnitCascadeAtomic(params: {
+  unitId: string;
+  unitFieldDefinitionIds: string[];
+  unitFieldValueIds: string[];
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  await executeAtomicTransaction([
+    { storeName: 'units', deleteIds: [params.unitId] },
+    {
+      storeName: 'unitFieldDefinitions',
+      deleteIds: params.unitFieldDefinitionIds,
+    },
+    { storeName: 'unitFieldValues', deleteIds: params.unitFieldValueIds },
+  ]);
+}
+
+export async function restoreUnitCascadeAtomic(params: {
+  unit: Unit;
+  unitFieldDefinitions: UnitFieldDefinition[];
+  unitFieldValues: UnitFieldValue[];
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  const [unitEnv, defEnvs, valEnvs] = await Promise.all([
+    encryptSensitiveRecord('units', params.unit),
+    Promise.all(
+      params.unitFieldDefinitions.map((d) =>
+        encryptSensitiveRecord('unitFieldDefinitions', d)
+      )
+    ),
+    Promise.all(
+      params.unitFieldValues.map((v) =>
+        encryptSensitiveRecord('unitFieldValues', v)
+      )
+    ),
+  ]);
+  await executeAtomicTransaction([
+    { storeName: 'units', putEnvelopes: [unitEnv] },
+    { storeName: 'unitFieldDefinitions', putEnvelopes: defEnvs },
+    { storeName: 'unitFieldValues', putEnvelopes: valEnvs },
+  ]);
+}
+
+export async function deleteCustomFieldDefinitionAtomic(params: {
+  definitionId: string;
+  valueIds: string[];
+}): Promise<void> {
+  await assertDatabaseUnlocked();
+  await executeAtomicTransaction([
+    { storeName: 'unitFieldDefinitions', deleteIds: [params.definitionId] },
+    { storeName: 'unitFieldValues', deleteIds: params.valueIds },
+  ]);
+}
+
+export const CURRENT_BACKUP_VERSION = 4;
 
 export interface BackupPayloadMetadata {
   version: number;
+  databaseSchemaVersion?: number;
+  appVersion?: string;
   exportedAt: string;
   includesPhotos: boolean;
   photoCount: number;
+  hasCustomFieldsSection: boolean;
+  customFieldCounts: {
+    definitions: number;
+    values: number;
+  };
   estimatedBytes: number;
   counts: BackupRecordCounts;
 }
@@ -792,6 +887,13 @@ export function inspectBackupPayload(
       ? payload.includesPhotos
       : Array.isArray(payload.photos);
   const photoCount = Array.isArray(payload.photos) ? payload.photos.length : 0;
+  const hasCustomFields = hasBackupCustomFieldsSection(payload);
+  const defCount = Array.isArray(payload.unitFieldDefinitions)
+    ? payload.unitFieldDefinitions.length
+    : 0;
+  const valCount = Array.isArray(payload.unitFieldValues)
+    ? payload.unitFieldValues.length
+    : 0;
   let estimatedBytes = 0;
   try {
     estimatedBytes = new TextEncoder().encode(JSON.stringify(payload)).byteLength;
@@ -800,9 +902,16 @@ export function inspectBackupPayload(
   }
   return {
     version,
+    databaseSchemaVersion: payload.databaseSchemaVersion,
+    appVersion: payload.appVersion,
     exportedAt: payload.exportedAt || '',
     includesPhotos,
     photoCount,
+    hasCustomFieldsSection: hasCustomFields,
+    customFieldCounts: {
+      definitions: defCount,
+      values: valCount,
+    },
     estimatedBytes,
     counts: {
       properties: Array.isArray(payload.properties)
@@ -831,6 +940,8 @@ export async function buildBackupPayload(
   const data = await loadAllAppData();
   return {
     version: CURRENT_BACKUP_VERSION,
+    databaseSchemaVersion: DB_VERSION,
+    appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
     includesPhotos: includePhotos,
     properties: data.properties,
@@ -841,6 +952,8 @@ export async function buildBackupPayload(
     monthlyCharges: data.monthlyCharges,
     payments: data.payments,
     ...(includePhotos ? { photos: data.photos } : {}),
+    unitFieldDefinitions: data.unitFieldDefinitions,
+    unitFieldValues: data.unitFieldValues,
     settings: {
       language: data.settings.language,
       banglaNumerals: data.settings.banglaNumerals,
@@ -915,6 +1028,12 @@ export interface RestoreBackupOptions {
    * are preserved by default. Set to `true` ONLY after explicit user confirmation.
    */
   clearExistingPhotosIfMissing?: boolean;
+  /**
+   * When restoring an older backup (v1–v3) that omits unit custom-field sections,
+   * existing matching unit custom fields and values are preserved by default.
+   * Set to `true` ONLY after explicit user confirmation.
+   */
+  clearExistingCustomFieldsIfMissing?: boolean;
 }
 
 export async function restoreFromBackupPayload(
@@ -925,8 +1044,9 @@ export async function restoreFromBackupPayload(
   // Enforce fail-closed lock/init check first so locked callers never leak validation hints
   const currentSettings = await loadSettings();
 
-  // Strictly validate complete backup payload BEFORE touching any IndexedDB stores
-  const validated = validateBackupPayload(payload);
+  // Strictly validate & migrate payload BEFORE touching any IndexedDB stores
+  const { payload: validated, hasCustomFieldsSection } =
+    migrateBackupPayloadToV4(payload);
   const firstPropId = validated.properties[0]?.id || null;
 
   const restoredSettings: AppSettings = {
@@ -966,6 +1086,34 @@ export async function restoreFromBackupPayload(
       ? validated.includesPhotos
       : Array.isArray(validated.photos);
 
+  // Determine resulting custom field definitions & values cleanly:
+  // - v4 backups with custom-field sections replace both stores cleanly (including explicit []).
+  // - Older v1–v3 backups preserve matching units' custom fields/values + global definitions
+  //   unless the user explicitly opts in to clearing them.
+  let targetCustomDefs: UnitFieldDefinition[] = [];
+  let targetCustomVals: UnitFieldValue[] = [];
+  if (hasCustomFieldsSection) {
+    targetCustomDefs = validated.unitFieldDefinitions || [];
+    targetCustomVals = validated.unitFieldValues || [];
+  } else if (options?.clearExistingCustomFieldsIfMissing !== true) {
+    const [existingDefs, existingVals] = await Promise.all([
+      getAllFromStore<UnitFieldDefinition>('unitFieldDefinitions'),
+      getAllFromStore<UnitFieldValue>('unitFieldValues'),
+    ]);
+    const restoredUnitIds = new Set(validated.units.map((u) => u.id));
+    targetCustomDefs = existingDefs.filter(
+      (def) =>
+        def.scope === 'global' ||
+        (def.scope === 'unit' &&
+          typeof def.unitId === 'string' &&
+          restoredUnitIds.has(def.unitId))
+    );
+    const keptDefIds = new Set(targetCustomDefs.map((d) => d.id));
+    targetCustomVals = existingVals.filter(
+      (val) => restoredUnitIds.has(val.unitId) && keptDefIds.has(val.fieldId)
+    );
+  }
+
   // Encrypt all validated collections OUTSIDE IndexedDB transaction first
   const [
     propEnvs,
@@ -976,6 +1124,8 @@ export async function restoreFromBackupPayload(
     chargeEnvs,
     paymentEnvs,
     photoEnvs,
+    customDefEnvs,
+    customValEnvs,
     metaEnv,
   ] = await Promise.all([
     Promise.all(
@@ -1010,6 +1160,16 @@ export async function restoreFromBackupPayload(
           )
         )
       : Promise.resolve(null),
+    Promise.all(
+      targetCustomDefs.map((def) =>
+        encryptSensitiveRecord('unitFieldDefinitions', def)
+      )
+    ),
+    Promise.all(
+      targetCustomVals.map((val) =>
+        encryptSensitiveRecord('unitFieldValues', val)
+      )
+    ),
     encryptSensitiveRecord('protectedMeta', protectedPart),
   ]);
 
@@ -1033,6 +1193,12 @@ export async function restoreFromBackupPayload(
     { storeName: 'termsHistory', clear: true, putEnvelopes: termsEnvs },
     { storeName: 'monthlyCharges', clear: true, putEnvelopes: chargeEnvs },
     { storeName: 'payments', clear: true, putEnvelopes: paymentEnvs },
+    {
+      storeName: 'unitFieldDefinitions',
+      clear: true,
+      putEnvelopes: customDefEnvs,
+    },
+    { storeName: 'unitFieldValues', clear: true, putEnvelopes: customValEnvs },
     ...photoOps,
     { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
   ];

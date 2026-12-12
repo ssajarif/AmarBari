@@ -1,14 +1,22 @@
-import type {
-  FullBackupPayload,
-  Lease,
-  LeaseTermsHistory,
-  MonthlyCharge,
-  Payment,
-  PhotoAsset,
-  Property,
-  Tenant,
-  Unit,
+import {
+  APP_VERSION,
+  type FullBackupPayload,
+  type Lease,
+  type LeaseTermsHistory,
+  type MonthlyCharge,
+  type Payment,
+  type PhotoAsset,
+  type Property,
+  type Tenant,
+  type Unit,
+  type UnitFieldDefinition,
+  type UnitFieldValue,
 } from '../types/ledger';
+import {
+  normalizeCustomFieldName,
+  UNIT_FIELD_NAME_MAX_LENGTH,
+  UNIT_FIELD_VALUE_MAX_LENGTH,
+} from './unitCustomFields';
 
 export interface BackupRecordCounts {
   properties: number;
@@ -32,14 +40,16 @@ export const BACKUP_LIMITS = {
   MAX_MONTHLY_CHARGES: 50_000,
   MAX_PAYMENTS: 100_000,
   MAX_PHOTOS: 5_000,
-  MAX_TOTAL_RECORDS: 150_000,
+  MAX_UNIT_FIELD_DEFINITIONS: 2_000,
+  MAX_UNIT_FIELD_VALUES: 50_000,
+  MAX_TOTAL_RECORDS: 200_000,
   MAX_MONETARY_AMOUNT: 100_000_000,
   MIN_OPENING_BALANCE: -100_000_000,
   MAX_RECEIPT_PHOTOS_PER_PAYMENT: 20,
 } as const;
 
 export const MIN_SUPPORTED_BACKUP_VERSION = 1;
-export const MAX_SUPPORTED_BACKUP_VERSION = 3;
+export const MAX_SUPPORTED_BACKUP_VERSION = 4;
 
 export type BackupValidationErrorCode =
   | 'file_too_large'
@@ -454,6 +464,39 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
 
   const exportedAt = readTimestamp(raw, 'exportedAt', 'backup');
 
+  let databaseSchemaVersion: number | undefined;
+  if (raw.databaseSchemaVersion !== undefined) {
+    if (
+      typeof raw.databaseSchemaVersion !== 'number' ||
+      !Number.isSafeInteger(raw.databaseSchemaVersion) ||
+      raw.databaseSchemaVersion < 1 ||
+      raw.databaseSchemaVersion > 100
+    ) {
+      throw new BackupValidationError({
+        code: 'invalid_format',
+        field: 'databaseSchemaVersion',
+        message: 'Backup "databaseSchemaVersion" must be a positive integer.',
+      });
+    }
+    databaseSchemaVersion = raw.databaseSchemaVersion;
+  }
+
+  let appVersion: string | undefined;
+  if (raw.appVersion !== undefined) {
+    if (
+      typeof raw.appVersion !== 'string' ||
+      raw.appVersion.trim().length === 0 ||
+      raw.appVersion.length > 64
+    ) {
+      throw new BackupValidationError({
+        code: 'invalid_format',
+        field: 'appVersion',
+        message: 'Backup "appVersion" must be a valid version string.',
+      });
+    }
+    appVersion = raw.appVersion.trim();
+  }
+
   let includesPhotos: boolean | undefined;
   if (raw.includesPhotos !== undefined) {
     if (typeof raw.includesPhotos !== 'boolean') {
@@ -533,6 +576,56 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
     rawPhotos = raw.photos;
   }
 
+  // Optional custom-field sections (omitted in v1-v3 backups; explicitly present in v4+)
+  let rawCustomDefs: unknown[] | undefined;
+  if (raw.unitFieldDefinitions !== undefined) {
+    if (!Array.isArray(raw.unitFieldDefinitions)) {
+      throw new BackupValidationError({
+        code: 'invalid_format',
+        store: 'unitFieldDefinitions',
+        message: 'Backup "unitFieldDefinitions" section must be an array.',
+      });
+    }
+    if (
+      raw.unitFieldDefinitions.length >
+      BACKUP_LIMITS.MAX_UNIT_FIELD_DEFINITIONS
+    ) {
+      throw new BackupValidationError({
+        code: 'too_many_records',
+        store: 'unitFieldDefinitions',
+        message: `"unitFieldDefinitions" exceeds maximum allowed limit (${BACKUP_LIMITS.MAX_UNIT_FIELD_DEFINITIONS}).`,
+      });
+    }
+    rawCustomDefs = raw.unitFieldDefinitions;
+  }
+
+  let rawCustomValues: unknown[] | undefined;
+  if (raw.unitFieldValues !== undefined) {
+    if (!Array.isArray(raw.unitFieldValues)) {
+      throw new BackupValidationError({
+        code: 'invalid_format',
+        store: 'unitFieldValues',
+        message: 'Backup "unitFieldValues" section must be an array.',
+      });
+    }
+    if (raw.unitFieldValues.length > BACKUP_LIMITS.MAX_UNIT_FIELD_VALUES) {
+      throw new BackupValidationError({
+        code: 'too_many_records',
+        store: 'unitFieldValues',
+        message: `"unitFieldValues" exceeds maximum allowed limit (${BACKUP_LIMITS.MAX_UNIT_FIELD_VALUES}).`,
+      });
+    }
+    rawCustomValues = raw.unitFieldValues;
+    if (rawCustomDefs === undefined) {
+      throw new BackupValidationError({
+        code: 'missing_required_section',
+        store: 'unitFieldDefinitions',
+        message:
+          'Backup includes "unitFieldValues" without "unitFieldDefinitions".',
+      });
+    }
+  }
+
   const totalCount =
     rawProps.length +
     rawUnits.length +
@@ -541,7 +634,9 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
     rawTerms.length +
     rawCharges.length +
     rawPayments.length +
-    (rawPhotos?.length ?? 0);
+    (rawPhotos?.length ?? 0) +
+    (rawCustomDefs?.length ?? 0) +
+    (rawCustomValues?.length ?? 0);
   if (totalCount > BACKUP_LIMITS.MAX_TOTAL_RECORDS) {
     throw new BackupValidationError({
       code: 'too_many_records',
@@ -1214,7 +1309,259 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
     });
   }
 
-  // 9. Validate Settings (strict allowlist)
+  // 9. Validate Unit Custom Field Definitions & Values (when section is present)
+  let unitFieldDefinitions: UnitFieldDefinition[] | undefined;
+  let unitFieldValues: UnitFieldValue[] | undefined;
+
+  if (rawCustomDefs !== undefined) {
+    unitFieldDefinitions = [];
+    const defById = new Map<string, UnitFieldDefinition>();
+    const globalNames = new Set<string>();
+    const unitNamesByUnitId = new Map<string, Set<string>>();
+
+    for (const item of rawCustomDefs) {
+      if (!isPlainObject(item)) {
+        throw new BackupValidationError({
+          code: 'invalid_record',
+          store: 'unitFieldDefinitions',
+          message: 'Custom field definition entry must be an object.',
+        });
+      }
+      assertNoForbiddenKeys(item, 'unitFieldDefinitions');
+      const id = readRequiredId(item, 'id', 'unitFieldDefinitions');
+      if (defById.has(id)) {
+        throw new BackupValidationError({
+          code: 'duplicate_id',
+          store: 'unitFieldDefinitions',
+          recordId: id,
+          message: `Duplicate custom field definition ID "${id}".`,
+        });
+      }
+
+      const scope = item.scope;
+      if (scope !== 'global' && scope !== 'unit') {
+        throw new BackupValidationError({
+          code: 'invalid_record',
+          store: 'unitFieldDefinitions',
+          recordId: id,
+          field: 'scope',
+          message: `Custom field "${id}" has invalid scope.`,
+        });
+      }
+
+      let unitId: string | undefined;
+      if (scope === 'unit') {
+        unitId = readRequiredId(item, 'unitId', 'unitFieldDefinitions', id);
+        if (!unitById.has(unitId)) {
+          throw new BackupValidationError({
+            code: 'invalid_reference',
+            store: 'unitFieldDefinitions',
+            recordId: id,
+            field: 'unitId',
+            message: `Custom field "${id}" references unknown unit "${unitId}".`,
+          });
+        }
+      } else if (
+        item.unitId !== undefined &&
+        item.unitId !== null &&
+        item.unitId !== ''
+      ) {
+        throw new BackupValidationError({
+          code: 'invalid_record',
+          store: 'unitFieldDefinitions',
+          recordId: id,
+          field: 'unitId',
+          message: `Global custom field "${id}" must not specify a unitId.`,
+        });
+      }
+
+      const name = readRequiredText(
+        item,
+        'name',
+        'unitFieldDefinitions',
+        id,
+        UNIT_FIELD_NAME_MAX_LENGTH
+      );
+      const sortOrder = item.sortOrder;
+      if (
+        typeof sortOrder !== 'number' ||
+        !Number.isSafeInteger(sortOrder) ||
+        sortOrder < 0 ||
+        sortOrder > 100_000
+      ) {
+        throw new BackupValidationError({
+          code: 'invalid_record',
+          store: 'unitFieldDefinitions',
+          recordId: id,
+          field: 'sortOrder',
+          message: `Custom field "${id}" has invalid sortOrder.`,
+        });
+      }
+      const createdAt = readTimestamp(
+        item,
+        'createdAt',
+        'unitFieldDefinitions',
+        id
+      );
+      const updatedAt = readTimestamp(
+        item,
+        'updatedAt',
+        'unitFieldDefinitions',
+        id
+      );
+
+      const normalizedName = normalizeCustomFieldName(name);
+      if (scope === 'global') {
+        if (globalNames.has(normalizedName)) {
+          throw new BackupValidationError({
+            code: 'invalid_record',
+            store: 'unitFieldDefinitions',
+            recordId: id,
+            field: 'name',
+            message: `Duplicate global custom field name "${name}".`,
+          });
+        }
+        globalNames.add(normalizedName);
+      } else if (unitId) {
+        let seenForUnit = unitNamesByUnitId.get(unitId);
+        if (!seenForUnit) {
+          seenForUnit = new Set<string>();
+          unitNamesByUnitId.set(unitId, seenForUnit);
+        }
+        if (seenForUnit.has(normalizedName)) {
+          throw new BackupValidationError({
+            code: 'invalid_record',
+            store: 'unitFieldDefinitions',
+            recordId: id,
+            field: 'name',
+            message: `Duplicate unit custom field name "${name}" on unit "${unitId}".`,
+          });
+        }
+        seenForUnit.add(normalizedName);
+      }
+
+      const cleanDef: UnitFieldDefinition = {
+        id,
+        scope,
+        ...(unitId ? { unitId } : {}),
+        name,
+        sortOrder,
+        createdAt,
+        updatedAt,
+      };
+      defById.set(id, cleanDef);
+      unitFieldDefinitions.push(cleanDef);
+    }
+
+    // Second pass: ensure no unit-scoped definition duplicates an existing global field name
+    for (const def of unitFieldDefinitions) {
+      if (
+        def.scope === 'unit' &&
+        globalNames.has(normalizeCustomFieldName(def.name))
+      ) {
+        throw new BackupValidationError({
+          code: 'invalid_record',
+          store: 'unitFieldDefinitions',
+          recordId: def.id,
+          field: 'name',
+          message: `Unit custom field "${def.name}" duplicates an existing global field.`,
+        });
+      }
+    }
+
+    unitFieldValues = [];
+    if (rawCustomValues !== undefined) {
+      const valueIds = new Set<string>();
+      const unitFieldPairs = new Set<string>();
+      for (const item of rawCustomValues) {
+        if (!isPlainObject(item)) {
+          throw new BackupValidationError({
+            code: 'invalid_record',
+            store: 'unitFieldValues',
+            message: 'Custom field value entry must be an object.',
+          });
+        }
+        assertNoForbiddenKeys(item, 'unitFieldValues');
+        const id = readRequiredId(item, 'id', 'unitFieldValues');
+        if (valueIds.has(id)) {
+          throw new BackupValidationError({
+            code: 'duplicate_id',
+            store: 'unitFieldValues',
+            recordId: id,
+            message: `Duplicate custom field value ID "${id}".`,
+          });
+        }
+        valueIds.add(id);
+
+        const unitId = readRequiredId(item, 'unitId', 'unitFieldValues', id);
+        if (!unitById.has(unitId)) {
+          throw new BackupValidationError({
+            code: 'invalid_reference',
+            store: 'unitFieldValues',
+            recordId: id,
+            field: 'unitId',
+            message: `Custom field value "${id}" references unknown unit "${unitId}".`,
+          });
+        }
+
+        const fieldId = readRequiredId(item, 'fieldId', 'unitFieldValues', id);
+        const def = defById.get(fieldId);
+        if (!def) {
+          throw new BackupValidationError({
+            code: 'invalid_reference',
+            store: 'unitFieldValues',
+            recordId: id,
+            field: 'fieldId',
+            message: `Custom field value "${id}" references unknown field "${fieldId}".`,
+          });
+        }
+        if (def.scope === 'unit' && def.unitId !== unitId) {
+          throw new BackupValidationError({
+            code: 'invalid_reference',
+            store: 'unitFieldValues',
+            recordId: id,
+            field: 'unitId',
+            message: `Custom field value "${id}" unitId "${unitId}" does not match unit-specific field "${fieldId}".`,
+          });
+        }
+
+        const pairKey = `${unitId}__${fieldId}`;
+        if (unitFieldPairs.has(pairKey)) {
+          throw new BackupValidationError({
+            code: 'duplicate_id',
+            store: 'unitFieldValues',
+            recordId: id,
+            message: `Duplicate custom field value for unit "${unitId}" and field "${fieldId}".`,
+          });
+        }
+        unitFieldPairs.add(pairKey);
+
+        const value = readStringField(
+          item,
+          'value',
+          'unitFieldValues',
+          id,
+          UNIT_FIELD_VALUE_MAX_LENGTH
+        );
+        const updatedAt = readTimestamp(
+          item,
+          'updatedAt',
+          'unitFieldValues',
+          id
+        );
+
+        unitFieldValues.push({
+          id,
+          unitId,
+          fieldId,
+          value,
+          updatedAt,
+        });
+      }
+    }
+  }
+
+  // 10. Validate Settings (strict allowlist)
   const settings: FullBackupPayload['settings'] = {};
   if (raw.settings !== undefined) {
     if (!isPlainObject(raw.settings)) {
@@ -1267,6 +1614,8 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
 
   return {
     version,
+    ...(databaseSchemaVersion !== undefined ? { databaseSchemaVersion } : {}),
+    ...(appVersion !== undefined ? { appVersion } : {}),
     exportedAt,
     ...(includesPhotos !== undefined ? { includesPhotos } : {}),
     properties,
@@ -1277,6 +1626,55 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
     monthlyCharges,
     payments,
     ...(photos !== undefined ? { photos } : {}),
+    ...(unitFieldDefinitions !== undefined ? { unitFieldDefinitions } : {}),
+    ...(unitFieldValues !== undefined ? { unitFieldValues } : {}),
     settings,
+  };
+}
+
+export function hasBackupCustomFieldsSection(
+  payload: FullBackupPayload
+): boolean {
+  return (
+    Array.isArray(payload.unitFieldDefinitions) ||
+    Array.isArray(payload.unitFieldValues)
+  );
+}
+
+export interface MigratedBackupResult {
+  payload: FullBackupPayload;
+  originalVersion: number;
+  hasCustomFieldsSection: boolean;
+}
+
+/**
+ * Normalizes any validated v1–v4 backup payload to the current v4 schema shape
+ * without mutating whether custom-field sections were originally present vs omitted.
+ */
+export function migrateBackupPayloadToV4(
+  raw: unknown
+): MigratedBackupResult {
+  const validated = validateBackupPayload(raw);
+  const originalVersion = validated.version;
+  const hasCustomFieldsSection = hasBackupCustomFieldsSection(validated);
+
+  const normalized: FullBackupPayload = {
+    ...validated,
+    version: MAX_SUPPORTED_BACKUP_VERSION,
+    databaseSchemaVersion:
+      validated.databaseSchemaVersion ?? originalVersion,
+    appVersion: validated.appVersion ?? APP_VERSION,
+    ...(hasCustomFieldsSection
+      ? {
+          unitFieldDefinitions: validated.unitFieldDefinitions || [],
+          unitFieldValues: validated.unitFieldValues || [],
+        }
+      : {}),
+  };
+
+  return {
+    payload: normalized,
+    originalVersion,
+    hasCustomFieldsSection,
   };
 }

@@ -336,7 +336,7 @@ describe('Amar Bari Backup Validation & Atomic Restoration Suite', () => {
     expect(() => validateBackupPayload([])).toThrow(BackupValidationError);
 
     // Unsupported versions
-    for (const badVersion of [0, 4, 99, '3', 1.5]) {
+    for (const badVersion of [0, 5, 99, '3', 1.5]) {
       try {
         validateBackupPayload({ ...buildValidFullBackup(), version: badVersion });
         expect.unreachable(`Expected version ${String(badVersion)} to fail`);

@@ -45,6 +45,8 @@ import type {
   FullBackupPayload,
   Language,
   LockSecretKind,
+  UnitFieldDefinition,
+  UnitFieldValue,
 } from '../types/ledger';
 import {
   encryptBackupPayload,
@@ -65,6 +67,8 @@ interface GoogleDriveBackupCardProps {
   existingPhotoCount?: number;
   existingPhotosSizeBytes?: number;
   existingCounts?: BackupRecordCounts;
+  existingUnitFieldDefinitions?: UnitFieldDefinition[];
+  existingUnitFieldValues?: UnitFieldValue[];
   onDriveBackupSaved?: (isoTimestamp: string) => Promise<void>;
   onRestoreBackup: (
     payload: FullBackupPayload,
@@ -95,6 +99,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   existingPhotoCount = 0,
   existingPhotosSizeBytes = 0,
   existingCounts,
+  existingUnitFieldDefinitions = [],
+  existingUnitFieldValues = [],
   onDriveBackupSaved,
   onRestoreBackup,
 }) => {
@@ -128,6 +134,8 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
   const [pendingRestorePayload, setPendingRestorePayload] =
     useState<FullBackupPayload | null>(null);
   const [clearPhotosOnRestore, setClearPhotosOnRestore] = useState(false);
+  const [clearCustomFieldsOnRestore, setClearCustomFieldsOnRestore] =
+    useState(false);
 
   const handleDriveError = useCallback(
     (
@@ -372,6 +380,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
         setStatusMsg(t(lang, 'backupRestoredSuccess'));
       } else {
         setClearPhotosOnRestore(false);
+        setClearCustomFieldsOnRestore(false);
         setPendingRestorePayload(downloaded);
       }
     } catch (err) {
@@ -423,6 +432,72 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
     Boolean(pendingPayloadMeta) &&
     pendingPayloadMeta!.includesPhotos &&
     existingPhotoCount > 0;
+
+  const incomingRestoreUnitIds = pendingRestorePayload
+    ? new Set(pendingRestorePayload.units.map((u) => u.id))
+    : new Set<string>();
+  const matchingExistingCustomFieldsCount = pendingRestorePayload
+    ? existingUnitFieldDefinitions.filter(
+        (d) =>
+          d.scope === 'global' ||
+          (d.scope === 'unit' && d.unitId && incomingRestoreUnitIds.has(d.unitId))
+      ).length +
+      existingUnitFieldValues.filter((v) =>
+        incomingRestoreUnitIds.has(v.unitId)
+      ).length
+    : 0;
+  const shouldWarnKeepCustomFields =
+    Boolean(pendingPayloadMeta) &&
+    !pendingPayloadMeta!.hasCustomFieldsSection &&
+    matchingExistingCustomFieldsCount > 0;
+
+  const restoreWarningNotices: string[] = [];
+  if (shouldWarnKeepPhotos) {
+    restoreWarningNotices.push(
+      t(lang, 'restoreKeepExistingPhotosNotice').replace(
+        '{count}',
+        formatNumber(existingPhotoCount, banglaNumerals)
+      )
+    );
+  } else if (shouldWarnReplacePhotos && pendingPayloadMeta) {
+    restoreWarningNotices.push(
+      t(lang, 'restorePhotosWillReplaceNotice')
+        .replace(
+          '{incoming}',
+          formatNumber(pendingPayloadMeta.photoCount, banglaNumerals)
+        )
+        .replace('{existing}', formatNumber(existingPhotoCount, banglaNumerals))
+    );
+  }
+  if (shouldWarnKeepCustomFields) {
+    restoreWarningNotices.push(
+      t(lang, 'restoreKeepExistingCustomFieldsNotice').replace(
+        '{count}',
+        formatNumber(matchingExistingCustomFieldsCount, banglaNumerals)
+      )
+    );
+  }
+
+  const restoreCheckboxOptions = [
+    ...(shouldWarnKeepPhotos
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
+            checked: clearPhotosOnRestore,
+            onChange: setClearPhotosOnRestore,
+          },
+        ]
+      : []),
+    ...(shouldWarnKeepCustomFields
+      ? [
+          {
+            label: t(lang, 'restoreDeleteExistingCustomFieldsCheckbox'),
+            checked: clearCustomFieldsOnRestore,
+            onChange: setClearCustomFieldsOnRestore,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div
@@ -778,6 +853,30 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
                     banglaNumerals
                   ),
                 },
+                ...(pendingPayloadMeta.hasCustomFieldsSection &&
+                (pendingPayloadMeta.customFieldCounts.definitions > 0 ||
+                  pendingPayloadMeta.customFieldCounts.values > 0)
+                  ? [
+                      {
+                        label: t(lang, 'backupCustomFieldsLabel'),
+                        value: t(lang, 'backupCustomFieldsSummary')
+                          .replace(
+                            '{defs}',
+                            formatNumber(
+                              pendingPayloadMeta.customFieldCounts.definitions,
+                              banglaNumerals
+                            )
+                          )
+                          .replace(
+                            '{vals}',
+                            formatNumber(
+                              pendingPayloadMeta.customFieldCounts.values,
+                              banglaNumerals
+                            )
+                          ),
+                      },
+                    ]
+                  : []),
                 ...(existingCounts
                   ? [
                       {
@@ -793,45 +892,24 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
               ]
             : undefined
         }
-        warningNotice={
-          shouldWarnKeepPhotos
-            ? t(lang, 'restoreKeepExistingPhotosNotice').replace(
-                '{count}',
-                formatNumber(existingPhotoCount, banglaNumerals)
-              )
-            : shouldWarnReplacePhotos && pendingPayloadMeta
-              ? t(lang, 'restorePhotosWillReplaceNotice')
-                  .replace(
-                    '{incoming}',
-                    formatNumber(pendingPayloadMeta.photoCount, banglaNumerals)
-                  )
-                  .replace(
-                    '{existing}',
-                    formatNumber(existingPhotoCount, banglaNumerals)
-                  )
-              : undefined
-        }
-        checkboxOption={
-          shouldWarnKeepPhotos
-            ? {
-                label: t(lang, 'restoreDeleteExistingPhotosCheckbox'),
-                checked: clearPhotosOnRestore,
-                onChange: setClearPhotosOnRestore,
-              }
-            : undefined
-        }
+        warningNotices={restoreWarningNotices}
+        checkboxOptions={restoreCheckboxOptions}
         onCancel={() => {
           setPendingRestorePayload(null);
           setClearPhotosOnRestore(false);
+          setClearCustomFieldsOnRestore(false);
         }}
         onConfirm={() => {
           const payload = pendingRestorePayload;
-          const shouldClear = clearPhotosOnRestore;
+          const shouldClearPhotos = clearPhotosOnRestore;
+          const shouldClearCustom = clearCustomFieldsOnRestore;
           setPendingRestorePayload(null);
           setClearPhotosOnRestore(false);
+          setClearCustomFieldsOnRestore(false);
           if (payload) {
             void applyRestoredPayload(payload, {
-              clearExistingPhotosIfMissing: shouldClear,
+              clearExistingPhotosIfMissing: shouldClearPhotos,
+              clearExistingCustomFieldsIfMissing: shouldClearCustom,
             });
           }
         }}
@@ -891,6 +969,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
             });
           } else {
             setClearPhotosOnRestore(false);
+            setClearCustomFieldsOnRestore(false);
             setPendingRestorePayload(decrypted);
           }
         }}
