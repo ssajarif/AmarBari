@@ -1525,9 +1525,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     bn
                   ),
                 },
-                ...(pendingImportMeta.hasCustomFieldsSection &&
-                (pendingImportMeta.customFieldCounts.definitions > 0 ||
-                  pendingImportMeta.customFieldCounts.values > 0)
+                ...(pendingImportMeta.hasCustomFieldsSection
                   ? [
                       {
                         label: t(lang, 'backupCustomFieldsLabel'),
@@ -1636,9 +1634,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     bn
                   ),
                 },
-                ...(pendingSnapshotMeta.hasCustomFieldsSection &&
-                (pendingSnapshotMeta.customFieldCounts.definitions > 0 ||
-                  pendingSnapshotMeta.customFieldCounts.values > 0)
+                ...(pendingSnapshotMeta.hasCustomFieldsSection
                   ? [
                       {
                         label: t(lang, 'backupCustomFieldsLabel'),

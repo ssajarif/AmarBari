@@ -1,13 +1,24 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
+  ShieldAlert,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   Language,
+  LockSecretKind,
+  PinLockoutState,
   Unit,
   UnitFieldDefinition,
   UnitFieldScope,
   UnitFieldValue,
 } from '../types/ledger';
-import { t } from '../i18n/translations';
+import { formatNumber, t } from '../i18n/translations';
 import {
   getFieldsForUnit,
   getUnitFieldValueMap,
@@ -16,6 +27,13 @@ import {
   validateCustomFieldName,
   type CustomFieldNameErrorCode,
 } from '../utils/unitCustomFields';
+import { GlobalFieldDeleteAuthError } from '../db/indexedDb';
+import {
+  getRemainingCooldownSeconds,
+  loadPinLockoutState,
+  LOCKOUT_TRIGGER_ATTEMPTS,
+  savePinLockoutState,
+} from '../utils/security';
 import { ConfirmDialog } from './ConfirmDialog';
 
 function formatFieldError(
@@ -204,11 +222,325 @@ export const AddCustomFieldDialog: React.FC<AddCustomFieldDialogProps> = ({
   );
 };
 
+export interface VerifyGlobalFieldDeleteDialogProps {
+  open: boolean;
+  lang: Language;
+  banglaNumerals?: boolean;
+  field: UnitFieldDefinition | null;
+  secretKind: LockSecretKind;
+  pinLockout?: PinLockoutState | null;
+  onCancel: () => void;
+  onVerifyAndConfirm: (verificationSecret: string) => Promise<void>;
+}
+
+export const VerifyGlobalFieldDeleteDialog: React.FC<
+  VerifyGlobalFieldDeleteDialogProps
+> = ({
+  open,
+  lang,
+  banglaNumerals = false,
+  field,
+  secretKind,
+  pinLockout,
+  onCancel,
+  onVerifyAndConfirm,
+}) => {
+  const [secret, setSecret] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [errorKind, setErrorKind] = useState<
+    'none' | 'required' | 'wrong' | 'malformed'
+  >('none');
+  const [lockoutState, setLockoutState] = useState<PinLockoutState>(() =>
+    loadPinLockoutState(pinLockout)
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const verifyingRef = useRef(false);
+
+  useEffect(() => {
+    setSecret('');
+    setShowSecret(false);
+    setVerifying(false);
+    setErrorKind('none');
+    verifyingRef.current = false;
+    if (open) {
+      const merged = loadPinLockoutState(pinLockout);
+      setLockoutState(merged);
+      setNowMs(Date.now());
+    }
+  }, [open, field?.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    const merged = loadPinLockoutState(pinLockout);
+    setLockoutState(merged);
+    if (merged.failedAttempts > 0 || merged.lockedUntilMs) {
+      savePinLockoutState(merged);
+    }
+  }, [open, pinLockout]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      !lockoutState.lockedUntilMs ||
+      lockoutState.lockedUntilMs <= Date.now()
+    ) {
+      return;
+    }
+    setNowMs(Date.now());
+    const interval = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (
+        !lockoutState.lockedUntilMs ||
+        current >= lockoutState.lockedUntilMs
+      ) {
+        window.clearInterval(interval);
+      }
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [open, lockoutState.lockedUntilMs]);
+
+  if (!open || !field) return null;
+
+  const remainingSeconds = getRemainingCooldownSeconds(lockoutState, nowMs);
+  const isLockedOut = remainingSeconds > 0;
+  const formattedSeconds = formatNumber(remainingSeconds, banglaNumerals);
+
+  let alertMessage = '';
+  if (errorKind === 'malformed') {
+    alertMessage = t(lang, 'pinCredentialMalformed');
+  } else if (remainingSeconds > 0) {
+    const template =
+      lockoutState.failedAttempts >= LOCKOUT_TRIGGER_ATTEMPTS
+        ? t(lang, 'pinLockoutWait')
+        : t(lang, 'pinCooldownWait');
+    alertMessage = template.replace('{seconds}', formattedSeconds);
+  } else if (errorKind === 'required') {
+    alertMessage =
+      secretKind === 'passphrase'
+        ? t(lang, 'verifyDeleteEnterPassphrase')
+        : t(lang, 'verifyDeleteEnterPin');
+  } else if (errorKind === 'wrong') {
+    alertMessage =
+      secretKind === 'passphrase'
+        ? t(lang, 'wrongPassphrase')
+        : t(lang, 'wrongPin');
+  }
+
+  const handleClose = () => {
+    if (verifyingRef.current || verifying) return;
+    setSecret('');
+    setShowSecret(false);
+    setErrorKind('none');
+    onCancel();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingRef.current || verifying) return;
+
+    const preCheckNow = Date.now();
+    const persisted = loadPinLockoutState(lockoutState, preCheckNow);
+    if (getRemainingCooldownSeconds(persisted, preCheckNow) > 0) {
+      setLockoutState(persisted);
+      setNowMs(preCheckNow);
+      setSecret('');
+      return;
+    }
+
+    if (!secret) {
+      setErrorKind('required');
+      return;
+    }
+
+    const candidate = secret;
+    setSecret('');
+    verifyingRef.current = true;
+    setVerifying(true);
+    setErrorKind('none');
+
+    try {
+      await onVerifyAndConfirm(candidate);
+      setShowSecret(false);
+    } catch (err) {
+      const latestLockout =
+        err instanceof GlobalFieldDeleteAuthError && err.lockoutState
+          ? err.lockoutState
+          : loadPinLockoutState(pinLockout);
+      setLockoutState(latestLockout);
+      setNowMs(Date.now());
+
+      if (err instanceof GlobalFieldDeleteAuthError) {
+        if (err.reason === 'malformed') {
+          setErrorKind('malformed');
+        } else if (err.reason === 'pin_required') {
+          setErrorKind('required');
+        } else {
+          setErrorKind('wrong');
+        }
+      } else {
+        setErrorKind('wrong');
+      }
+    } finally {
+      verifyingRef.current = false;
+      setVerifying(false);
+      setSecret('');
+    }
+  };
+
+  const bodyText =
+    secretKind === 'passphrase'
+      ? t(lang, 'verifyGlobalFieldDeletePassphraseBody').replace(
+          '{name}',
+          field.name
+        )
+      : t(lang, 'verifyGlobalFieldDeletePinBody').replace('{name}', field.name);
+
+  const inputLabel =
+    secretKind === 'passphrase'
+      ? t(lang, 'verifyDeletePassphraseLabel')
+      : t(lang, 'verifyDeletePinLabel');
+
+  const inputPlaceholder =
+    secretKind === 'passphrase'
+      ? t(lang, 'passphrasePlaceholder')
+      : t(lang, 'pinPlaceholder');
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="verify-global-field-delete-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          handleClose();
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          handleClose();
+        }
+      }}
+    >
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="w-full max-w-md rounded-2xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] p-6 shadow-xl space-y-4 my-auto"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[var(--status-unpaid-bg)] border border-[var(--status-unpaid-border)] text-[var(--status-unpaid-text)] flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h2
+                id="verify-global-field-delete-title"
+                className="text-2xl font-bold break-words"
+              >
+                {t(lang, 'verifyGlobalFieldDeleteTitle')}
+              </h2>
+              <p className="text-base text-[var(--text-secondary)]">
+                {bodyText}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={verifying}
+            onClick={handleClose}
+            aria-label={t(lang, 'close')}
+            className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] flex items-center justify-center shrink-0 disabled:opacity-60"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {alertMessage && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[var(--status-unpaid-border)] bg-[var(--status-unpaid-bg)] text-[var(--status-unpaid-text)] p-3.5 text-base font-bold"
+          >
+            {alertMessage}
+          </div>
+        )}
+
+        <div>
+          <label
+            htmlFor="verify-global-field-secret-input"
+            className="block text-lg font-bold mb-2"
+          >
+            {inputLabel}
+          </label>
+          <div className="relative flex items-center">
+            <input
+              id="verify-global-field-secret-input"
+              type={showSecret ? 'text' : 'password'}
+              autoFocus
+              disabled={verifying || isLockedOut}
+              autoComplete="off"
+              inputMode={secretKind === 'pin4' ? 'numeric' : undefined}
+              maxLength={secretKind === 'pin4' ? 4 : 128}
+              value={secret}
+              onChange={(e) => {
+                setSecret(e.target.value);
+                if (errorKind !== 'none') setErrorKind('none');
+              }}
+              placeholder={inputPlaceholder}
+              className="w-full min-h-[56px] pl-4 pr-14 rounded-xl border-2 border-[var(--border-subtle)] hc-border bg-[var(--bg-surface)] text-xl font-bold tracking-wider disabled:opacity-60"
+            />
+            <button
+              type="button"
+              disabled={verifying}
+              onClick={() => setShowSecret((prev) => !prev)}
+              aria-label={
+                showSecret ? t(lang, 'hideSecret') : t(lang, 'showSecret')
+              }
+              className="absolute right-2 min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[var(--text-secondary)]"
+            >
+              {showSecret ? (
+                <EyeOff className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Eye className="w-5 h-5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-3 justify-end pt-1">
+          <button
+            type="button"
+            disabled={verifying}
+            onClick={handleClose}
+            className="min-h-[56px] px-5 rounded-xl border border-[var(--border-subtle)] hc-border bg-[var(--bg-subtle)] font-bold text-lg disabled:opacity-60"
+          >
+            {t(lang, 'cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={verifying || isLockedOut}
+            className="min-h-[56px] px-6 rounded-xl bg-[var(--status-unpaid-border)] text-white font-bold text-lg disabled:opacity-60"
+          >
+            {verifying
+              ? t(lang, 'verifyDeleteCheckingBtn')
+              : t(lang, 'verifyDeleteConfirmBtn')}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
 interface UnitCustomFieldsSectionProps {
   lang: Language;
+  banglaNumerals?: boolean;
   unit: Unit;
   definitions: UnitFieldDefinition[];
   values: UnitFieldValue[];
+  secretKind?: LockSecretKind;
+  pinLockout?: PinLockoutState | null;
   embeddedInModal?: boolean;
   onAddCustomField: (params: {
     scope: UnitFieldScope;
@@ -216,7 +548,10 @@ interface UnitCustomFieldsSectionProps {
     name: string;
   }) => Promise<void>;
   onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
-  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onDeleteCustomField: (
+    fieldId: string,
+    verificationSecret?: string
+  ) => Promise<void>;
   onSaveCustomFieldValue: (
     unitId: string,
     fieldId: string,
@@ -226,9 +561,12 @@ interface UnitCustomFieldsSectionProps {
 
 export const UnitCustomFieldsSection: React.FC<UnitCustomFieldsSectionProps> = ({
   lang,
+  banglaNumerals = false,
   unit,
   definitions,
   values,
+  secretKind = 'pin4',
+  pinLockout = null,
   embeddedInModal = false,
   onAddCustomField,
   onRenameCustomField,
@@ -253,6 +591,8 @@ export const UnitCustomFieldsSection: React.FC<UnitCustomFieldsSectionProps> = (
   const [savingRename, setSavingRename] = useState(false);
 
   const [pendingDeleteField, setPendingDeleteField] =
+    useState<UnitFieldDefinition | null>(null);
+  const [pendingGlobalVerifyField, setPendingGlobalVerifyField] =
     useState<UnitFieldDefinition | null>(null);
 
   useEffect(() => {
@@ -575,9 +915,29 @@ export const UnitCustomFieldsSection: React.FC<UnitCustomFieldsSectionProps> = (
         onConfirm={() => {
           const target = pendingDeleteField;
           setPendingDeleteField(null);
-          if (target) {
+          if (!target) return;
+          if (target.scope === 'global') {
+            setPendingGlobalVerifyField(target);
+          } else {
             void onDeleteCustomField(target.id);
           }
+        }}
+      />
+
+      {/* PIN / Passphrase Verification Dialog for Global Custom Field Deletion */}
+      <VerifyGlobalFieldDeleteDialog
+        open={!!pendingGlobalVerifyField}
+        lang={lang}
+        banglaNumerals={banglaNumerals}
+        field={pendingGlobalVerifyField}
+        secretKind={secretKind}
+        pinLockout={pinLockout}
+        onCancel={() => setPendingGlobalVerifyField(null)}
+        onVerifyAndConfirm={async (verificationSecret) => {
+          const target = pendingGlobalVerifyField;
+          if (!target) return;
+          await onDeleteCustomField(target.id, verificationSecret);
+          setPendingGlobalVerifyField(null);
         }}
       />
     </div>
@@ -587,9 +947,12 @@ export const UnitCustomFieldsSection: React.FC<UnitCustomFieldsSectionProps> = (
 interface UnitCustomFieldsModalProps {
   open: boolean;
   lang: Language;
+  banglaNumerals?: boolean;
   unit: Unit | null;
   definitions: UnitFieldDefinition[];
   values: UnitFieldValue[];
+  secretKind?: LockSecretKind;
+  pinLockout?: PinLockoutState | null;
   onClose: () => void;
   onAddCustomField: (params: {
     scope: UnitFieldScope;
@@ -597,7 +960,10 @@ interface UnitCustomFieldsModalProps {
     name: string;
   }) => Promise<void>;
   onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
-  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onDeleteCustomField: (
+    fieldId: string,
+    verificationSecret?: string
+  ) => Promise<void>;
   onSaveCustomFieldValue: (
     unitId: string,
     fieldId: string,
@@ -608,9 +974,12 @@ interface UnitCustomFieldsModalProps {
 export const UnitCustomFieldsModal: React.FC<UnitCustomFieldsModalProps> = ({
   open,
   lang,
+  banglaNumerals = false,
   unit,
   definitions,
   values,
+  secretKind = 'pin4',
+  pinLockout = null,
   onClose,
   onAddCustomField,
   onRenameCustomField,
@@ -651,9 +1020,12 @@ export const UnitCustomFieldsModal: React.FC<UnitCustomFieldsModalProps> = ({
 
         <UnitCustomFieldsSection
           lang={lang}
+          banglaNumerals={banglaNumerals}
           unit={unit}
           definitions={definitions}
           values={values}
+          secretKind={secretKind}
+          pinLockout={pinLockout}
           embeddedInModal
           onAddCustomField={onAddCustomField}
           onRenameCustomField={onRenameCustomField}

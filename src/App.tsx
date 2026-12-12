@@ -1258,15 +1258,24 @@ export default function App() {
     await reloadData();
   };
 
-  const handleDeleteCustomField = async (fieldId: string) => {
+  const handleDeleteCustomField = async (
+    fieldId: string,
+    verificationSecret?: string
+  ) => {
     const latest = await loadAllAppData();
     const valueIds = latest.unitFieldValues
       .filter((v) => v.fieldId === fieldId)
       .map((v) => v.id);
-    await deleteCustomFieldDefinitionAtomic({
-      definitionId: fieldId,
-      valueIds,
-    });
+    try {
+      await deleteCustomFieldDefinitionAtomic({
+        definitionId: fieldId,
+        valueIds,
+        verificationSecret,
+      });
+    } finally {
+      const freshPub = await loadPublicSettings();
+      setPublicSettings(freshPub);
+    }
     await reloadData();
   };
 
@@ -1681,6 +1690,14 @@ export default function App() {
             pastLeasesCount={pastLeaseCountByUnitId.get(ledger.unit.id) || 0}
             unitFieldDefinitions={data.unitFieldDefinitions}
             unitFieldValues={data.unitFieldValues}
+            secretKind={
+              publicSettings?.encryptionMeta?.secretKind ||
+              data.settings.encryptionMeta?.secretKind ||
+              'pin4'
+            }
+            pinLockout={
+              publicSettings?.pinLockout ?? data.settings.pinLockout ?? null
+            }
             onBack={() => setSubScreen({ type: 'none' })}
             onEditTenant={() =>
               setSubScreen({
@@ -1750,6 +1767,14 @@ export default function App() {
           pastLeaseCountByUnitId={pastLeaseCountByUnitId}
           unitFieldDefinitions={data.unitFieldDefinitions}
           unitFieldValues={data.unitFieldValues}
+          secretKind={
+            publicSettings?.encryptionMeta?.secretKind ||
+            data.settings.encryptionMeta?.secretKind ||
+            'pin4'
+          }
+          pinLockout={
+            publicSettings?.pinLockout ?? data.settings.pinLockout ?? null
+          }
           gridColumns={data.settings.gridColumns}
           onChangeGridColumns={(cols: GridColumns) =>
             void handleUpdateSettings({ gridColumns: cols })

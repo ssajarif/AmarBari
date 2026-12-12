@@ -853,9 +853,7 @@ export const GoogleDriveBackupCard: React.FC<GoogleDriveBackupCardProps> = ({
                     banglaNumerals
                   ),
                 },
-                ...(pendingPayloadMeta.hasCustomFieldsSection &&
-                (pendingPayloadMeta.customFieldCounts.definitions > 0 ||
-                  pendingPayloadMeta.customFieldCounts.values > 0)
+                ...(pendingPayloadMeta.hasCustomFieldsSection
                   ? [
                       {
                         label: t(lang, 'backupCustomFieldsLabel'),

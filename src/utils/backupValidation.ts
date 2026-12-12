@@ -1,5 +1,4 @@
 import {
-  APP_VERSION,
   type FullBackupPayload,
   type Lease,
   type LeaseTermsHistory,
@@ -616,14 +615,24 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
       });
     }
     rawCustomValues = raw.unitFieldValues;
-    if (rawCustomDefs === undefined) {
-      throw new BackupValidationError({
-        code: 'missing_required_section',
-        store: 'unitFieldDefinitions',
-        message:
-          'Backup includes "unitFieldValues" without "unitFieldDefinitions".',
-      });
-    }
+  }
+
+  if (rawCustomDefs !== undefined && rawCustomValues === undefined) {
+    throw new BackupValidationError({
+      code: 'missing_required_section',
+      store: 'unitFieldValues',
+      message:
+        'Backup has an incomplete custom-field section: "unitFieldDefinitions" is present without "unitFieldValues".',
+    });
+  }
+
+  if (rawCustomValues !== undefined && rawCustomDefs === undefined) {
+    throw new BackupValidationError({
+      code: 'missing_required_section',
+      store: 'unitFieldDefinitions',
+      message:
+        'Backup has an incomplete custom-field section: "unitFieldValues" is present without "unitFieldDefinitions".',
+    });
   }
 
   const totalCount =
@@ -1469,11 +1478,19 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
       }
     }
 
+    if (rawCustomValues === undefined) {
+      throw new BackupValidationError({
+        code: 'missing_required_section',
+        store: 'unitFieldValues',
+        message:
+          'Backup has an incomplete custom-field section: "unitFieldDefinitions" is present without "unitFieldValues".',
+      });
+    }
+
     unitFieldValues = [];
-    if (rawCustomValues !== undefined) {
-      const valueIds = new Set<string>();
-      const unitFieldPairs = new Set<string>();
-      for (const item of rawCustomValues) {
+    const valueIds = new Set<string>();
+    const unitFieldPairs = new Set<string>();
+    for (const item of rawCustomValues) {
         if (!isPlainObject(item)) {
           throw new BackupValidationError({
             code: 'invalid_record',
@@ -1557,7 +1574,6 @@ export function validateBackupPayload(raw: unknown): FullBackupPayload {
           value,
           updatedAt,
         });
-      }
     }
   }
 
@@ -1636,7 +1652,7 @@ export function hasBackupCustomFieldsSection(
   payload: FullBackupPayload
 ): boolean {
   return (
-    Array.isArray(payload.unitFieldDefinitions) ||
+    Array.isArray(payload.unitFieldDefinitions) &&
     Array.isArray(payload.unitFieldValues)
   );
 }
@@ -1649,7 +1665,7 @@ export interface MigratedBackupResult {
 
 /**
  * Normalizes any validated v1–v4 backup payload to the current v4 schema shape
- * without mutating whether custom-field sections were originally present vs omitted.
+ * without mutating historical provenance or custom-field presence.
  */
 export function migrateBackupPayloadToV4(
   raw: unknown
@@ -1661,13 +1677,10 @@ export function migrateBackupPayloadToV4(
   const normalized: FullBackupPayload = {
     ...validated,
     version: MAX_SUPPORTED_BACKUP_VERSION,
-    databaseSchemaVersion:
-      validated.databaseSchemaVersion ?? originalVersion,
-    appVersion: validated.appVersion ?? APP_VERSION,
     ...(hasCustomFieldsSection
       ? {
-          unitFieldDefinitions: validated.unitFieldDefinitions || [],
-          unitFieldValues: validated.unitFieldValues || [],
+          unitFieldDefinitions: validated.unitFieldDefinitions,
+          unitFieldValues: validated.unitFieldValues,
         }
       : {}),
   };

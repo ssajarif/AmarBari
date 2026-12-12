@@ -942,9 +942,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                         banglaNumerals
                       ),
                     },
-                    ...(pendingMeta.hasCustomFieldsSection &&
-                    (pendingMeta.customFieldCounts.definitions > 0 ||
-                      pendingMeta.customFieldCounts.values > 0)
+                    ...(pendingMeta.hasCustomFieldsSection
                       ? [
                           {
                             label: t(lang, 'backupCustomFieldsLabel'),

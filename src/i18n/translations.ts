@@ -728,6 +728,19 @@ export const STRINGS = {
       'This older backup does not contain unit custom fields. Matching unit custom fields and values ({count} records) currently on this device will stay preserved unless you opt in below.',
     restoreDeleteExistingCustomFieldsCheckbox:
       'Also delete existing unit custom fields on this device',
+    backupErrIncompleteCustomFields:
+      'This backup has an incomplete unit custom-field section (both definitions and saved values must be present together).',
+    verifyGlobalFieldDeleteTitle: 'Verify to Delete Global Field',
+    verifyGlobalFieldDeletePinBody:
+      'Enter your 4-digit app PIN to permanently delete "{name}" and all of its saved values from every unit.',
+    verifyGlobalFieldDeletePassphraseBody:
+      'Enter your app passphrase to permanently delete "{name}" and all of its saved values from every unit.',
+    verifyDeletePinLabel: 'App PIN',
+    verifyDeletePassphraseLabel: 'App Passphrase',
+    verifyDeleteEnterPin: 'Please enter your 4-digit app PIN.',
+    verifyDeleteEnterPassphrase: 'Please enter your app passphrase.',
+    verifyDeleteConfirmBtn: 'Verify & Delete',
+    verifyDeleteCheckingBtn: 'Verifying...',
   },
   bn: {
     appName: 'আমার বাড়ি',
@@ -1264,6 +1277,19 @@ export const STRINGS = {
       'এই পুরোনো ব্যাকআপে ইউনিটের কাস্টম তথ্য নেই। নিচে মুছে ফেলার অপশন চালু না করলে এই ডিভাইসে থাকা মিলে যাওয়া ইউনিটের কাস্টম ফিল্ড ও মান ({count}টি রেকর্ড) নিরাপদে সংরক্ষিত থাকবে।',
     restoreDeleteExistingCustomFieldsCheckbox:
       'এই ডিভাইসে থাকা ইউনিটের কাস্টম ফিল্ড ও মানও মুছে ফেলুন',
+    backupErrIncompleteCustomFields:
+      'এই ব্যাকআপের ইউনিট কাস্টম তথ্য অংশটি অসম্পূর্ণ (ফিল্ড তালিকা এবং সংরক্ষিত মান দুটিই একসাথে থাকতে হবে)।',
+    verifyGlobalFieldDeleteTitle: 'গ্লোবাল ফিল্ড মুছতে যাচাই করুন',
+    verifyGlobalFieldDeletePinBody:
+      'সব ইউনিট থেকে "{name}" এবং এর সংরক্ষিত সব মান স্থায়ীভাবে মুছে ফেলতে আপনার ৪ সংখ্যার অ্যাপ পিন দিন।',
+    verifyGlobalFieldDeletePassphraseBody:
+      'সব ইউনিট থেকে "{name}" এবং এর সংরক্ষিত সব মান স্থায়ীভাবে মুছে ফেলতে আপনার অ্যাপ পাসফ্রেজ দিন।',
+    verifyDeletePinLabel: 'অ্যাপ পিন',
+    verifyDeletePassphraseLabel: 'অ্যাপ পাসফ্রেজ',
+    verifyDeleteEnterPin: 'অনুগ্রহ করে আপনার ৪ সংখ্যার অ্যাপ পিন লিখুন।',
+    verifyDeleteEnterPassphrase: 'অনুগ্রহ করে আপনার অ্যাপ পাসফ্রেজ লিখুন।',
+    verifyDeleteConfirmBtn: 'যাচাই ও মুছুন',
+    verifyDeleteCheckingBtn: 'যাচাই হচ্ছে...',
   },
 } as const;
 
@@ -1318,6 +1344,12 @@ export function formatBackupValidationError(
     return t(lang, 'storageQuotaRestoreError');
   }
   if (err instanceof BackupValidationError) {
+    if (
+      err.code === 'missing_required_section' &&
+      (err.store === 'unitFieldDefinitions' || err.store === 'unitFieldValues')
+    ) {
+      return `${t(lang, 'backupErrIncompleteCustomFields')} (${err.store})`;
+    }
     const base = t(lang, VALIDATION_CODE_TO_KEY[err.code] || fallbackKey);
     const context = err.store
       ? ` (${err.store}${err.recordId ? ` #${err.recordId}` : ''})`

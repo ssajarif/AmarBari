@@ -20,8 +20,10 @@ import {
 import type {
   Language,
   LeaseTermsHistory,
+  LockSecretKind,
   MonthlyUnitLedger,
   PhotoAsset,
+  PinLockoutState,
   TermsBreakdown,
   UnitFieldDefinition,
   UnitFieldScope,
@@ -61,6 +63,8 @@ interface UnitDetailViewProps {
   pastLeasesCount: number;
   unitFieldDefinitions: UnitFieldDefinition[];
   unitFieldValues: UnitFieldValue[];
+  secretKind?: LockSecretKind;
+  pinLockout?: PinLockoutState | null;
   onBack: () => void;
   onEditTenant: () => void;
   onGoToPayment: () => void;
@@ -77,7 +81,10 @@ interface UnitDetailViewProps {
     name: string;
   }) => Promise<void>;
   onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
-  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onDeleteCustomField: (
+    fieldId: string,
+    verificationSecret?: string
+  ) => Promise<void>;
   onSaveCustomFieldValue: (
     unitId: string,
     fieldId: string,
@@ -101,6 +108,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   pastLeasesCount,
   unitFieldDefinitions,
   unitFieldValues,
+  secretKind = 'pin4',
+  pinLockout = null,
   onBack,
   onEditTenant,
   onGoToPayment,
@@ -819,9 +828,12 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
       {/* Unit-Level Custom Information Section (after existing unit/lease info) */}
       <UnitCustomFieldsSection
         lang={lang}
+        banglaNumerals={banglaNumerals}
         unit={unit}
         definitions={unitFieldDefinitions}
         values={unitFieldValues}
+        secretKind={secretKind}
+        pinLockout={pinLockout}
         onAddCustomField={onAddCustomField}
         onRenameCustomField={onRenameCustomField}
         onDeleteCustomField={onDeleteCustomField}

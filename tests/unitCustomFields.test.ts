@@ -23,8 +23,10 @@ import {
   DB_VERSION,
   DEFAULT_PUBLIC_SETTINGS,
   deleteCustomFieldDefinitionAtomic,
+  deleteFromStore,
   deletePropertyCascadeAtomic,
   deleteUnitCascadeAtomic,
+  GlobalFieldDeleteAuthError,
   inspectBackupPayload,
   loadAllAppData,
   loadPublicSettings,
@@ -33,6 +35,10 @@ import {
   restoreFromBackupPayload,
   restoreUnitCascadeAtomic,
 } from '../src/db/indexedDb';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { formatBackupValidationError } from '../src/i18n/translations';
+import { VerifyGlobalFieldDeleteDialog } from '../src/components/UnitCustomFieldsSection';
 import {
   APP_VERSION,
   type FullBackupPayload,
@@ -56,6 +62,7 @@ import {
   decryptBackupPayload,
   encryptBackupPayload,
   initializeEncryptionWithSecret,
+  loadPinLockoutState,
 } from '../src/utils/security';
 import {
   getFieldsForUnit,
@@ -499,13 +506,25 @@ describe('Unit Custom Fields & Schema v4 Backward Compatibility Suite', () => {
     expect(state.unitFieldDefinitions.some((d) => d.id === uA1Def.id)).toBe(true);
     expect(state.unitFieldValues.some((v) => v.unitId === 'unit_a1' && v.value === 'W-01')).toBe(true);
 
-    // Delete global field removes definition & all values across all units, keeping unit-specific fields
+    // Deleting global field requires valid PIN/passphrase verification; direct unverified calls fail closed
+    await expect(
+      deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [
+          makeUnitFieldValueId('unit_a1', gDef.id),
+          makeUnitFieldValueId('unit_a2', gDef.id),
+        ],
+      })
+    ).rejects.toBeInstanceOf(GlobalFieldDeleteAuthError);
+
+    // Verified global field deletion removes definition & all values across all units, keeping unit-specific fields
     await deleteCustomFieldDefinitionAtomic({
       definitionId: gDef.id,
       valueIds: [
         makeUnitFieldValueId('unit_a1', gDef.id),
         makeUnitFieldValueId('unit_a2', gDef.id),
       ],
+      verificationSecret: '4829',
     });
     state = await loadAllAppData();
     expect(state.unitFieldDefinitions.some((d) => d.id === gDef.id)).toBe(false);
@@ -664,7 +683,8 @@ describe('Unit Custom Fields & Schema v4 Backward Compatibility Suite', () => {
     expect(migrated.hasCustomFieldsSection).toBe(false);
     expect(migrated.originalVersion).toBe(3);
     expect(migrated.payload.version).toBe(4);
-    expect(migrated.payload.databaseSchemaVersion).toBe(3);
+    expect(migrated.payload.databaseSchemaVersion).toBeUndefined();
+    expect(migrated.payload.appVersion).toBeUndefined();
 
     // Default restore preserves global + matching unit_a1 custom fields/values, and drops unit_b1's non-matching custom field
     await restoreFromBackupPayload(legacyV3, true);
@@ -886,5 +906,382 @@ describe('Unit Custom Fields & Schema v4 Backward Compatibility Suite', () => {
 
     const untouched = await loadAllAppData();
     expect(untouched.unitFieldDefinitions.map((d) => d.id)).toEqual([defGlobal.id]);
+  });
+
+  test('10. Rejects incomplete custom-field backup sections symmetrically without modifying existing custom fields', async () => {
+    await seedTwoBuildingDevice();
+
+    const existingGlobal: UnitFieldDefinition = {
+      id: 'ufdef_existing_g',
+      name: 'DESCO Account',
+      scope: 'global',
+      sortOrder: 0,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const existingVal: UnitFieldValue = {
+      id: makeUnitFieldValueId('unit_a1', existingGlobal.id),
+      unitId: 'unit_a1',
+      fieldId: existingGlobal.id,
+      value: '005544',
+      updatedAt: '2026-12-01T00:05:00.000Z',
+    };
+    await putInStore('unitFieldDefinitions', existingGlobal);
+    await putInStore('unitFieldValues', existingVal);
+
+    const base = await buildBackupPayload({ includePhotos: false });
+
+    // Case A: unitFieldDefinitions present (non-empty), unitFieldValues missing
+    const { unitFieldValues: _omitVals1, ...defsWithoutVals } = base;
+    let errA: unknown;
+    try {
+      validateBackupPayload(defsWithoutVals);
+    } catch (err) {
+      errA = err;
+    }
+    expect(errA).toBeInstanceOf(BackupValidationError);
+    expect((errA as BackupValidationError).code).toBe('missing_required_section');
+    expect((errA as BackupValidationError).store).toBe('unitFieldValues');
+    expect(formatBackupValidationError(errA, 'en')).toContain('unitFieldValues');
+
+    // Case B: unitFieldDefinitions explicitly empty [], unitFieldValues missing
+    const emptyDefsWithoutVals: Record<string, unknown> = {
+      ...defsWithoutVals,
+      unitFieldDefinitions: [],
+    };
+    await expect(
+      restoreFromBackupPayload(
+        emptyDefsWithoutVals as unknown as FullBackupPayload,
+        true
+      )
+    ).rejects.toBeInstanceOf(BackupValidationError);
+
+    // Case C: unitFieldValues present (including []), unitFieldDefinitions missing
+    const { unitFieldDefinitions: _omitDefs, ...valsWithoutDefs } = base;
+    let errC: unknown;
+    try {
+      validateBackupPayload({ ...valsWithoutDefs, unitFieldValues: [] });
+    } catch (err) {
+      errC = err;
+    }
+    expect(errC).toBeInstanceOf(BackupValidationError);
+    expect((errC as BackupValidationError).code).toBe('missing_required_section');
+    expect((errC as BackupValidationError).store).toBe('unitFieldDefinitions');
+
+    // hasBackupCustomFieldsSection must return false for partial shapes
+    expect(
+      hasBackupCustomFieldsSection(
+        defsWithoutVals as unknown as FullBackupPayload
+      )
+    ).toBe(false);
+    expect(
+      hasBackupCustomFieldsSection(
+        valsWithoutDefs as unknown as FullBackupPayload
+      )
+    ).toBe(false);
+
+    // Existing custom fields and values on device must remain completely untouched
+    const untouched = await loadAllAppData();
+    expect(untouched.unitFieldDefinitions.map((d) => d.id)).toEqual([
+      existingGlobal.id,
+    ]);
+    expect(untouched.unitFieldValues.map((v) => v.value)).toEqual(['005544']);
+  });
+
+  test('11. Historical provenance preserves explicit metadata and leaves absent provenance undefined', async () => {
+    await seedTwoBuildingDevice();
+    const baseV4 = await buildBackupPayload({ includePhotos: false });
+
+    // Remove custom fields + provenance to build a bare legacy v2 payload
+    const {
+      databaseSchemaVersion: _omitDb,
+      appVersion: _omitApp,
+      unitFieldDefinitions: _omitDefs,
+      unitFieldValues: _omitVals,
+      ...bareV2
+    } = baseV4;
+
+    // 1) Neither present -> both remain undefined after migration
+    const mNeither = migrateBackupPayloadToV4({ ...bareV2, version: 2 });
+    expect(mNeither.originalVersion).toBe(2);
+    expect(mNeither.payload.version).toBe(4);
+    expect(mNeither.payload.databaseSchemaVersion).toBeUndefined();
+    expect(mNeither.payload.appVersion).toBeUndefined();
+    expect('databaseSchemaVersion' in mNeither.payload).toBe(false);
+    expect('appVersion' in mNeither.payload).toBe(false);
+
+    // 2) Only databaseSchemaVersion present -> preserved, appVersion undefined
+    const mOnlySchema = migrateBackupPayloadToV4({
+      ...bareV2,
+      version: 3,
+      databaseSchemaVersion: 2,
+    });
+    expect(mOnlySchema.payload.databaseSchemaVersion).toBe(2);
+    expect(mOnlySchema.payload.appVersion).toBeUndefined();
+
+    // 3) Only appVersion present -> preserved, databaseSchemaVersion undefined
+    const mOnlyApp = migrateBackupPayloadToV4({
+      ...bareV2,
+      version: 3,
+      appVersion: '1.1.0',
+    });
+    expect(mOnlyApp.payload.appVersion).toBe('1.1.0');
+    expect(mOnlyApp.payload.databaseSchemaVersion).toBeUndefined();
+
+    // 4) Both present -> both preserved identically
+    const mBoth = migrateBackupPayloadToV4({
+      ...bareV2,
+      version: 3,
+      databaseSchemaVersion: 3,
+      appVersion: '1.3.0',
+    });
+    expect(mBoth.payload.databaseSchemaVersion).toBe(3);
+    expect(mBoth.payload.appVersion).toBe('1.3.0');
+
+    // Restore succeeds cleanly when historical provenance is absent
+    await restoreFromBackupPayload(mNeither.payload, true);
+    const restored = await loadAllAppData();
+    expect(restored.properties.length).toBe(2);
+  });
+
+  test('12. Global field deletion fails closed without valid PIN, enforces rate-limiting/lockout, and succeeds with verified PIN', async () => {
+    await seedTwoBuildingDevice();
+
+    const gDef: UnitFieldDefinition = {
+      id: 'ufdef_g_pin',
+      name: 'DESCO Meter',
+      scope: 'global',
+      sortOrder: 0,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const uDef: UnitFieldDefinition = {
+      id: 'ufdef_u_keep',
+      name: 'Balcony Note',
+      scope: 'unit',
+      unitId: 'unit_a1',
+      sortOrder: 1,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    await putInStore('unitFieldDefinitions', gDef);
+    await putInStore('unitFieldDefinitions', uDef);
+    await putInStore('unitFieldValues', {
+      id: makeUnitFieldValueId('unit_a1', gDef.id),
+      unitId: 'unit_a1',
+      fieldId: gDef.id,
+      value: '111222',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: makeUnitFieldValueId('unit_b1', gDef.id),
+      unitId: 'unit_b1',
+      fieldId: gDef.id,
+      value: '333444',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: makeUnitFieldValueId('unit_a1', uDef.id),
+      unitId: 'unit_a1',
+      fieldId: uDef.id,
+      value: 'West facing',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    // Direct bypass via deleteFromStore is blocked
+    await expect(
+      deleteFromStore('unitFieldDefinitions', gDef.id)
+    ).rejects.toMatchObject({ reason: 'pin_required' });
+
+    // Missing or empty secret rejected
+    await expect(
+      deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [makeUnitFieldValueId('unit_a1', gDef.id)],
+      })
+    ).rejects.toMatchObject({ reason: 'pin_required' });
+
+    // Wrong PIN #1 -> wrong_secret, failedAttempts = 1
+    let err1: unknown;
+    try {
+      await deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [],
+        verificationSecret: '0000',
+      });
+    } catch (e) {
+      err1 = e;
+    }
+    expect(err1).toBeInstanceOf(GlobalFieldDeleteAuthError);
+    expect((err1 as GlobalFieldDeleteAuthError).reason).toBe('wrong_secret');
+    expect((err1 as GlobalFieldDeleteAuthError).lockoutState?.failedAttempts).toBe(1);
+
+    // Wrong PIN #2 -> triggers cooldown lockout (2s)
+    let err2: unknown;
+    try {
+      await deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [],
+        verificationSecret: '9999',
+      });
+    } catch (e) {
+      err2 = e;
+    }
+    expect(err2).toBeInstanceOf(GlobalFieldDeleteAuthError);
+    expect((err2 as GlobalFieldDeleteAuthError).reason).toBe('locked_out');
+    expect((err2 as GlobalFieldDeleteAuthError).remainingSeconds).toBeGreaterThan(0);
+
+    // Persisted lockout blocks even the CORRECT PIN while cooldown is active
+    await expect(
+      deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [],
+        verificationSecret: '4829',
+      })
+    ).rejects.toMatchObject({ reason: 'locked_out' });
+
+    // Everything must still exist untouched after failures/lockout
+    let data = await loadAllAppData();
+    expect(data.unitFieldDefinitions.map((d) => d.id)).toContain(gDef.id);
+    expect(data.unitFieldValues.filter((v) => v.fieldId === gDef.id).length).toBe(2);
+
+    // Unit-specific field STILL deletes cleanly with confirmation only (no PIN needed)
+    await deleteCustomFieldDefinitionAtomic({
+      definitionId: uDef.id,
+      valueIds: [makeUnitFieldValueId('unit_a1', uDef.id)],
+    });
+    data = await loadAllAppData();
+    expect(data.unitFieldDefinitions.some((d) => d.id === uDef.id)).toBe(false);
+    expect(data.unitFieldValues.some((v) => v.fieldId === uDef.id)).toBe(false);
+
+    // Simulate cooldown expiry without clearing failedAttempts, then verify with correct PIN
+    const pubNow = await loadPublicSettings();
+    clearPinLockoutState();
+    await loadPublicSettings().then(async (p) => {
+      const { savePublicSettings } = await import('../src/db/indexedDb');
+      await savePublicSettings({
+        ...p,
+        pinLockout: {
+          failedAttempts: pubNow.pinLockout?.failedAttempts || 2,
+          lockedUntilMs: Date.now() - 1000,
+          lastFailedAtMs: Date.now() - 5000,
+        },
+      });
+    });
+
+    await deleteCustomFieldDefinitionAtomic({
+      definitionId: gDef.id,
+      valueIds: [],
+      verificationSecret: '4829',
+    });
+
+    // Global field + all its values across all units are deleted and lockout cleared
+    data = await loadAllAppData();
+    expect(data.unitFieldDefinitions.some((d) => d.id === gDef.id)).toBe(false);
+    expect(data.unitFieldValues.some((v) => v.fieldId === gDef.id)).toBe(false);
+    const pubAfter = await loadPublicSettings();
+    expect(pubAfter.pinLockout).toBeNull();
+    expect(loadPinLockoutState(pubAfter.pinLockout).failedAttempts).toBe(0);
+  });
+
+  test('13. Global field deletion also verifies 10+ character app passphrase and renders masked verification dialog', async () => {
+    const passphrase = 'AmarBari#Passphrase2026';
+    const { pinHash, encryptionMeta } = await initializeEncryptionWithSecret(
+      passphrase,
+      'passphrase'
+    );
+    await commitInitialEncryptionSetup({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      pinHash,
+      encryptionMeta,
+    });
+
+    const prop: Property = {
+      id: 'prop_pass',
+      name: 'Passphrase House',
+      address: 'Gulshan, Dhaka',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const unit: Unit = {
+      id: 'unit_p1',
+      propertyId: prop.id,
+      name: 'P1',
+      sortOrder: 0,
+      isHidden: false,
+    };
+    const settings = await loadAllAppData().then((d) => d.settings);
+    await completeBuildingSetupAtomic({
+      property: prop,
+      units: [unit],
+      nextSettings: {
+        ...settings,
+        setupCompleted: true,
+        activePropertyId: prop.id,
+      },
+    });
+
+    const gDef: UnitFieldDefinition = {
+      id: 'ufdef_g_pass',
+      name: 'Titas Account',
+      scope: 'global',
+      sortOrder: 0,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    await putInStore('unitFieldDefinitions', gDef);
+    await putInStore('unitFieldValues', {
+      id: makeUnitFieldValueId('unit_p1', gDef.id),
+      unitId: 'unit_p1',
+      fieldId: gDef.id,
+      value: 'TG-0091',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    // Dialog renders masked input for passphrase and PIN modes cleanly
+    const htmlPass = renderToStaticMarkup(
+      React.createElement(VerifyGlobalFieldDeleteDialog, {
+        open: true,
+        lang: 'en',
+        field: gDef,
+        secretKind: 'passphrase',
+        onCancel: () => {},
+        onVerifyAndConfirm: async () => {},
+      })
+    );
+    expect(htmlPass).toContain('type="password"');
+    expect(htmlPass).toContain('Titas Account');
+    expect(htmlPass).toContain('Verify to Delete Global Field');
+
+    const htmlPin = renderToStaticMarkup(
+      React.createElement(VerifyGlobalFieldDeleteDialog, {
+        open: true,
+        lang: 'en',
+        field: gDef,
+        secretKind: 'pin4',
+        onCancel: () => {},
+        onVerifyAndConfirm: async () => {},
+      })
+    );
+    expect(htmlPin).toContain('type="password"');
+    expect(htmlPin).toContain('inputMode="numeric"');
+
+    // Wrong passphrase rejected
+    await expect(
+      deleteCustomFieldDefinitionAtomic({
+        definitionId: gDef.id,
+        valueIds: [makeUnitFieldValueId('unit_p1', gDef.id)],
+        verificationSecret: 'WrongPassphrase!123',
+      })
+    ).rejects.toMatchObject({ reason: 'wrong_secret' });
+
+    // Correct passphrase deletes global field + value
+    await deleteCustomFieldDefinitionAtomic({
+      definitionId: gDef.id,
+      valueIds: [makeUnitFieldValueId('unit_p1', gDef.id)],
+      verificationSecret: passphrase,
+    });
+    const after = await loadAllAppData();
+    expect(after.unitFieldDefinitions).toEqual([]);
+    expect(after.unitFieldValues).toEqual([]);
   });
 });

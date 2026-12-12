@@ -9,6 +9,7 @@ import {
   type MonthlyCharge,
   type Payment,
   type PhotoAsset,
+  type PinLockoutState,
   type Property,
   type ProtectedAppMeta,
   type PublicAppSettings,
@@ -20,13 +21,18 @@ import {
 import {
   clearActiveEncryptionKey,
   clearPinLockoutState,
+  computeNextLockoutState,
   decryptSensitiveRecord,
   EncryptionLockedError,
   EncryptionNotInitializedError,
   encryptSensitiveRecord,
+  getRemainingCooldownSeconds,
   hasActiveEncryptionKey,
+  loadPinLockoutState,
   parseEncryptionMetadata,
   parseStoredPinCredential,
+  savePinLockoutState,
+  verifyLockSecretCredential,
 } from '../utils/security';
 import {
   hasBackupCustomFieldsSection,
@@ -54,6 +60,32 @@ export class StorageQuotaError extends Error {
     this.name = 'StorageQuotaError';
     this.usageBytes = usageBytes;
     this.quotaBytes = quotaBytes;
+  }
+}
+
+export type GlobalFieldDeleteAuthFailureReason =
+  | 'pin_required'
+  | 'wrong_secret'
+  | 'locked_out'
+  | 'malformed'
+  | 'not_configured';
+
+export class GlobalFieldDeleteAuthError extends Error {
+  readonly reason: GlobalFieldDeleteAuthFailureReason;
+  readonly remainingSeconds?: number;
+  readonly lockoutState?: PinLockoutState;
+
+  constructor(params: {
+    reason: GlobalFieldDeleteAuthFailureReason;
+    message: string;
+    remainingSeconds?: number;
+    lockoutState?: PinLockoutState;
+  }) {
+    super(params.message);
+    this.name = 'GlobalFieldDeleteAuthError';
+    this.reason = params.reason;
+    this.remainingSeconds = params.remainingSeconds;
+    this.lockoutState = params.lockoutState;
   }
 }
 
@@ -539,6 +571,19 @@ export async function deleteFromStore(
   id: string
 ): Promise<void> {
   await assertDatabaseUnlocked();
+  if (storeName === 'unitFieldDefinitions') {
+    const defs = await getAllFromStore<UnitFieldDefinition>(
+      'unitFieldDefinitions'
+    );
+    const target = defs.find((d) => d.id === id);
+    if (target?.scope === 'global') {
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'pin_required',
+        message:
+          'Application PIN or passphrase verification is required to delete a global custom field.',
+      });
+    }
+  }
   await executeAtomicTransaction([{ storeName, deleteIds: [id] }]);
 }
 
@@ -852,12 +897,105 @@ export async function restoreUnitCascadeAtomic(params: {
 export async function deleteCustomFieldDefinitionAtomic(params: {
   definitionId: string;
   valueIds: string[];
+  verificationSecret?: string;
 }): Promise<void> {
-  await assertDatabaseUnlocked();
-  await executeAtomicTransaction([
-    { storeName: 'unitFieldDefinitions', deleteIds: [params.definitionId] },
-    { storeName: 'unitFieldValues', deleteIds: params.valueIds },
+  const pub = await assertDatabaseUnlocked();
+  const [defs, allValues] = await Promise.all([
+    getAllFromStore<UnitFieldDefinition>('unitFieldDefinitions'),
+    getAllFromStore<UnitFieldValue>('unitFieldValues'),
   ]);
+  const targetDef = defs.find((d) => d.id === params.definitionId);
+  if (!targetDef) {
+    return;
+  }
+
+  let nextPublicSettings: PublicAppSettings | undefined;
+
+  if (targetDef.scope === 'global') {
+    if (!pub.pinHash || !pub.encryptionMeta) {
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'not_configured',
+        message: 'Application PIN or passphrase is not configured.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const currentLockout = loadPinLockoutState(pub.pinLockout, nowMs);
+    const remainingCooldown = getRemainingCooldownSeconds(
+      currentLockout,
+      nowMs
+    );
+    if (remainingCooldown > 0) {
+      savePinLockoutState(currentLockout);
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'locked_out',
+        remainingSeconds: remainingCooldown,
+        lockoutState: currentLockout,
+        message: `Too many wrong attempts. Wait ${remainingCooldown}s before trying again.`,
+      });
+    }
+
+    const candidate = params.verificationSecret;
+    if (typeof candidate !== 'string' || candidate.length === 0) {
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'pin_required',
+        lockoutState: currentLockout,
+        message:
+          'Application PIN or passphrase verification is required to delete a global custom field.',
+      });
+    }
+
+    const check = await verifyLockSecretCredential(
+      candidate,
+      pub.pinHash,
+      pub.encryptionMeta.secretKind
+    );
+    if (!check.valid) {
+      if (check.malformed) {
+        throw new GlobalFieldDeleteAuthError({
+          reason: 'malformed',
+          lockoutState: currentLockout,
+          message: 'Saved lock credential is invalid and cannot be verified.',
+        });
+      }
+      const failNow = Date.now();
+      const latestLockout = loadPinLockoutState(pub.pinLockout, failNow);
+      const nextLockout = computeNextLockoutState(latestLockout, failNow);
+      savePinLockoutState(nextLockout);
+      await savePublicSettings({ ...pub, pinLockout: nextLockout });
+      const nextRemaining = getRemainingCooldownSeconds(nextLockout, failNow);
+      throw new GlobalFieldDeleteAuthError({
+        reason: nextRemaining > 0 ? 'locked_out' : 'wrong_secret',
+        remainingSeconds: nextRemaining,
+        lockoutState: nextLockout,
+        message:
+          nextRemaining > 0
+            ? `Too many wrong attempts. Wait ${nextRemaining}s before trying again.`
+            : 'Wrong PIN or passphrase.',
+      });
+    }
+
+    clearPinLockoutState();
+    if (pub.pinLockout) {
+      nextPublicSettings = { ...pub, pinLockout: null };
+    }
+  }
+
+  const verifiedValueIds = Array.from(
+    new Set(
+      allValues
+        .filter((v) => v.fieldId === params.definitionId)
+        .map((v) => v.id)
+    )
+  );
+
+  await executeAtomicTransaction(
+    [
+      { storeName: 'unitFieldDefinitions', deleteIds: [params.definitionId] },
+      { storeName: 'unitFieldValues', deleteIds: verifiedValueIds },
+    ],
+    nextPublicSettings
+  );
 }
 
 export const CURRENT_BACKUP_VERSION = 4;

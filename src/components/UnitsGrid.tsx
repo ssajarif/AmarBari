@@ -17,7 +17,9 @@ import {
 import type {
   GridColumns,
   Language,
+  LockSecretKind,
   MonthlyUnitLedger,
+  PinLockoutState,
   Unit,
   UnitFieldDefinition,
   UnitFieldScope,
@@ -51,6 +53,8 @@ interface UnitsGridProps {
   pastLeaseCountByUnitId: Map<string, number>;
   unitFieldDefinitions: UnitFieldDefinition[];
   unitFieldValues: UnitFieldValue[];
+  secretKind?: LockSecretKind;
+  pinLockout?: PinLockoutState | null;
   gridColumns: GridColumns;
   onChangeGridColumns: (cols: GridColumns) => void;
   onSelectOccupiedUnit: (unitId: string) => void;
@@ -66,7 +70,10 @@ interface UnitsGridProps {
     name: string;
   }) => Promise<void>;
   onRenameCustomField: (fieldId: string, newName: string) => Promise<void>;
-  onDeleteCustomField: (fieldId: string) => Promise<void>;
+  onDeleteCustomField: (
+    fieldId: string,
+    verificationSecret?: string
+  ) => Promise<void>;
   onSaveCustomFieldValue: (
     unitId: string,
     fieldId: string,
@@ -95,6 +102,8 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
   pastLeaseCountByUnitId,
   unitFieldDefinitions,
   unitFieldValues,
+  secretKind = 'pin4',
+  pinLockout = null,
   gridColumns,
   onChangeGridColumns,
   onSelectOccupiedUnit,
@@ -712,9 +721,12 @@ export const UnitsGrid: React.FC<UnitsGridProps> = ({
       <UnitCustomFieldsModal
         open={!!managingFieldsUnit}
         lang={lang}
+        banglaNumerals={banglaNumerals}
         unit={managingFieldsUnit}
         definitions={unitFieldDefinitions}
         values={unitFieldValues}
+        secretKind={secretKind}
+        pinLockout={pinLockout}
         onClose={() => setManagingFieldsUnitId(null)}
         onAddCustomField={onAddCustomField}
         onRenameCustomField={onRenameCustomField}
