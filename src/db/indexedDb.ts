@@ -826,6 +826,63 @@ export async function deletePropertyCascadeAtomic(params: {
   nextSettings: AppSettings;
 }): Promise<void> {
   await assertDatabaseUnlocked();
+
+  const [units, defs, values] = await Promise.all([
+    getAllFromStore<Unit>('units'),
+    getAllFromStore<UnitFieldDefinition>('unitFieldDefinitions'),
+    getAllFromStore<UnitFieldValue>('unitFieldValues'),
+  ]);
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const defById = new Map(defs.map((d) => [d.id, d]));
+  const valueById = new Map(values.map((v) => [v.id, v]));
+
+  for (const unitId of params.unitIds) {
+    const unit = unitById.get(unitId);
+    if (!unit || unit.propertyId !== params.propertyId) {
+      throw new Error(
+        `Unit "${unitId}" does not belong to property "${params.propertyId}".`
+      );
+    }
+  }
+
+  const propertyUnitIds = new Set(
+    units.filter((u) => u.propertyId === params.propertyId).map((u) => u.id)
+  );
+
+  const requestedDefIds = Array.from(
+    new Set(params.unitFieldDefinitionIds || [])
+  );
+  for (const defId of requestedDefIds) {
+    const def = defById.get(defId);
+    if (def?.scope === 'global') {
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'pin_required',
+        message:
+          'Global custom-field definitions cannot be deleted during property deletion.',
+      });
+    }
+    if (
+      !def ||
+      def.scope !== 'unit' ||
+      typeof def.unitId !== 'string' ||
+      !propertyUnitIds.has(def.unitId)
+    ) {
+      throw new Error(
+        `Custom-field definition "${defId}" does not belong to a unit in property "${params.propertyId}".`
+      );
+    }
+  }
+
+  const requestedValIds = Array.from(new Set(params.unitFieldValueIds || []));
+  for (const valId of requestedValIds) {
+    const val = valueById.get(valId);
+    if (!val || !propertyUnitIds.has(val.unitId)) {
+      throw new Error(
+        `Custom-field value "${valId}" does not belong to a unit in property "${params.propertyId}".`
+      );
+    }
+  }
+
   const { publicPart, protectedPart } = splitAppSettings(params.nextSettings);
   const metaEnv = await encryptSensitiveRecord('protectedMeta', protectedPart);
 
@@ -840,11 +897,11 @@ export async function deletePropertyCascadeAtomic(params: {
       { storeName: 'tenants', deleteIds: params.orphanTenantIds },
       {
         storeName: 'unitFieldDefinitions',
-        deleteIds: params.unitFieldDefinitionIds || [],
+        deleteIds: requestedDefIds,
       },
       {
         storeName: 'unitFieldValues',
-        deleteIds: params.unitFieldValueIds || [],
+        deleteIds: requestedValIds,
       },
       { storeName: 'protectedMeta', putEnvelopes: [metaEnv] },
     ],
@@ -858,13 +915,48 @@ export async function deleteUnitCascadeAtomic(params: {
   unitFieldValueIds: string[];
 }): Promise<void> {
   await assertDatabaseUnlocked();
+
+  const [defs, values] = await Promise.all([
+    getAllFromStore<UnitFieldDefinition>('unitFieldDefinitions'),
+    getAllFromStore<UnitFieldValue>('unitFieldValues'),
+  ]);
+  const defById = new Map(defs.map((d) => [d.id, d]));
+  const valueById = new Map(values.map((v) => [v.id, v]));
+
+  const requestedDefIds = Array.from(new Set(params.unitFieldDefinitionIds));
+  for (const defId of requestedDefIds) {
+    const def = defById.get(defId);
+    if (def?.scope === 'global') {
+      throw new GlobalFieldDeleteAuthError({
+        reason: 'pin_required',
+        message:
+          'Global custom-field definitions cannot be deleted during unit deletion.',
+      });
+    }
+    if (!def || def.scope !== 'unit' || def.unitId !== params.unitId) {
+      throw new Error(
+        `Custom-field definition "${defId}" does not belong to unit "${params.unitId}".`
+      );
+    }
+  }
+
+  const requestedValIds = Array.from(new Set(params.unitFieldValueIds));
+  for (const valId of requestedValIds) {
+    const val = valueById.get(valId);
+    if (!val || val.unitId !== params.unitId) {
+      throw new Error(
+        `Custom-field value "${valId}" does not belong to unit "${params.unitId}".`
+      );
+    }
+  }
+
   await executeAtomicTransaction([
     { storeName: 'units', deleteIds: [params.unitId] },
     {
       storeName: 'unitFieldDefinitions',
-      deleteIds: params.unitFieldDefinitionIds,
+      deleteIds: requestedDefIds,
     },
-    { storeName: 'unitFieldValues', deleteIds: params.unitFieldValueIds },
+    { storeName: 'unitFieldValues', deleteIds: requestedValIds },
   ]);
 }
 

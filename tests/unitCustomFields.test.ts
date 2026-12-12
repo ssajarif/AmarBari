@@ -1284,4 +1284,242 @@ describe('Unit Custom Fields & Schema v4 Backward Compatibility Suite', () => {
     expect(after.unitFieldDefinitions).toEqual([]);
     expect(after.unitFieldValues).toEqual([]);
   });
+
+  test('14. Cascade deletions enforce scope/ownership checks, reject global or foreign fields atomically, and preserve Undo', async () => {
+    await seedTwoBuildingDevice();
+
+    const gDef: UnitFieldDefinition = {
+      id: 'ufdef_g_cascade',
+      name: 'DESCO Account',
+      scope: 'global',
+      sortOrder: 0,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const uA1Def: UnitFieldDefinition = {
+      id: 'ufdef_u_a1_cascade',
+      name: 'A1 Intercom',
+      scope: 'unit',
+      unitId: 'unit_a1',
+      sortOrder: 1,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const uA2Def: UnitFieldDefinition = {
+      id: 'ufdef_u_a2_cascade',
+      name: 'A2 Parking',
+      scope: 'unit',
+      unitId: 'unit_a2',
+      sortOrder: 2,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const uB1Def: UnitFieldDefinition = {
+      id: 'ufdef_u_b1_cascade',
+      name: 'B1 Sub-meter',
+      scope: 'unit',
+      unitId: 'unit_b1',
+      sortOrder: 3,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    for (const def of [gDef, uA1Def, uA2Def, uB1Def]) {
+      await putInStore('unitFieldDefinitions', def);
+    }
+
+    const valA1Global = makeUnitFieldValueId('unit_a1', gDef.id);
+    const valA2Global = makeUnitFieldValueId('unit_a2', gDef.id);
+    const valB1Global = makeUnitFieldValueId('unit_b1', gDef.id);
+    const valA1Unit = makeUnitFieldValueId('unit_a1', uA1Def.id);
+    const valA2Unit = makeUnitFieldValueId('unit_a2', uA2Def.id);
+    const valB1Unit = makeUnitFieldValueId('unit_b1', uB1Def.id);
+
+    await putInStore('unitFieldValues', {
+      id: valA1Global,
+      unitId: 'unit_a1',
+      fieldId: gDef.id,
+      value: 'D-A1',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: valA2Global,
+      unitId: 'unit_a2',
+      fieldId: gDef.id,
+      value: 'D-A2',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: valB1Global,
+      unitId: 'unit_b1',
+      fieldId: gDef.id,
+      value: 'D-B1',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: valA1Unit,
+      unitId: 'unit_a1',
+      fieldId: uA1Def.id,
+      value: '101',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: valA2Unit,
+      unitId: 'unit_a2',
+      fieldId: uA2Def.id,
+      value: 'P-02',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await putInStore('unitFieldValues', {
+      id: valB1Unit,
+      unitId: 'unit_b1',
+      fieldId: uB1Def.id,
+      value: 'SM-B1',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    const initial = await loadAllAppData();
+
+    // 1. Passing a global field ID to deleteUnitCascadeAtomic is rejected & touches nothing
+    await expect(
+      deleteUnitCascadeAtomic({
+        unitId: 'unit_a2',
+        unitFieldDefinitionIds: [gDef.id],
+        unitFieldValueIds: [valA2Unit],
+      })
+    ).rejects.toMatchObject({
+      name: 'GlobalFieldDeleteAuthError',
+      reason: 'pin_required',
+    });
+
+    // 2. Passing another unit's custom field ID to deleteUnitCascadeAtomic is rejected & touches nothing
+    await expect(
+      deleteUnitCascadeAtomic({
+        unitId: 'unit_a2',
+        unitFieldDefinitionIds: [uA1Def.id],
+        unitFieldValueIds: [valA2Unit],
+      })
+    ).rejects.toThrow();
+
+    // 3. Passing another unit's value ID to deleteUnitCascadeAtomic is rejected & touches nothing
+    await expect(
+      deleteUnitCascadeAtomic({
+        unitId: 'unit_a2',
+        unitFieldDefinitionIds: [uA2Def.id],
+        unitFieldValueIds: [valA1Global],
+      })
+    ).rejects.toThrow();
+
+    // 4. Passing a global field ID to deletePropertyCascadeAtomic is rejected & touches nothing
+    await expect(
+      deletePropertyCascadeAtomic({
+        propertyId: 'prop_2',
+        unitIds: ['unit_b1'],
+        leaseIds: [],
+        termsHistoryIds: [],
+        monthlyChargeIds: [],
+        paymentIds: [],
+        orphanTenantIds: [],
+        unitFieldDefinitionIds: [gDef.id],
+        unitFieldValueIds: [valB1Unit],
+        nextSettings: initial.settings,
+      })
+    ).rejects.toMatchObject({
+      name: 'GlobalFieldDeleteAuthError',
+      reason: 'pin_required',
+    });
+
+    // 5. Passing a unit-specific field from another property to deletePropertyCascadeAtomic is rejected & touches nothing
+    await expect(
+      deletePropertyCascadeAtomic({
+        propertyId: 'prop_2',
+        unitIds: ['unit_b1'],
+        leaseIds: [],
+        termsHistoryIds: [],
+        monthlyChargeIds: [],
+        paymentIds: [],
+        orphanTenantIds: [],
+        unitFieldDefinitionIds: [uA1Def.id],
+        unitFieldValueIds: [valB1Unit],
+        nextSettings: initial.settings,
+      })
+    ).rejects.toThrow();
+
+    // 6. Passing a unit from another property in unitIds to deletePropertyCascadeAtomic is rejected
+    await expect(
+      deletePropertyCascadeAtomic({
+        propertyId: 'prop_2',
+        unitIds: ['unit_a1'],
+        leaseIds: [],
+        termsHistoryIds: [],
+        monthlyChargeIds: [],
+        paymentIds: [],
+        orphanTenantIds: [],
+        unitFieldDefinitionIds: [uB1Def.id],
+        unitFieldValueIds: [valB1Unit],
+        nextSettings: initial.settings,
+      })
+    ).rejects.toThrow();
+
+    // Verify zero records were altered by any of the rejected operations
+    let state = await loadAllAppData();
+    expect(state.properties.length).toBe(2);
+    expect(state.units.length).toBe(3);
+    expect(state.unitFieldDefinitions.length).toBe(4);
+    expect(state.unitFieldValues.length).toBe(6);
+
+    // 7. Valid unit deletion removes only unit_a2's own field/values and preserves global def & other units
+    const unitA2 = state.units.find((u) => u.id === 'unit_a2')!;
+    const a2DeletedVals = state.unitFieldValues.filter(
+      (v) => v.unitId === 'unit_a2'
+    );
+    await deleteUnitCascadeAtomic({
+      unitId: 'unit_a2',
+      unitFieldDefinitionIds: [uA2Def.id],
+      unitFieldValueIds: a2DeletedVals.map((v) => v.id),
+    });
+
+    state = await loadAllAppData();
+    expect(state.units.some((u) => u.id === 'unit_a2')).toBe(false);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uA2Def.id)).toBe(false);
+    expect(state.unitFieldValues.some((v) => v.unitId === 'unit_a2')).toBe(false);
+    expect(state.unitFieldDefinitions.some((d) => d.id === gDef.id)).toBe(true);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uA1Def.id)).toBe(true);
+    expect(state.unitFieldValues.some((v) => v.id === valA1Global)).toBe(true);
+
+    // 8. Undo restores unit_a2, its unit-specific definition, and its saved values cleanly
+    await restoreUnitCascadeAtomic({
+      unit: unitA2,
+      unitFieldDefinitions: [uA2Def],
+      unitFieldValues: a2DeletedVals,
+    });
+    state = await loadAllAppData();
+    expect(state.units.some((u) => u.id === 'unit_a2')).toBe(true);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uA2Def.id)).toBe(true);
+    expect(state.unitFieldValues.some((v) => v.id === valA2Global && v.value === 'D-A2')).toBe(true);
+    expect(state.unitFieldValues.some((v) => v.id === valA2Unit && v.value === 'P-02')).toBe(true);
+
+    // 9. Valid property deletion removes prop_2's unit-specific fields/values while keeping global def & prop_1 intact
+    await deletePropertyCascadeAtomic({
+      propertyId: 'prop_2',
+      unitIds: ['unit_b1'],
+      leaseIds: [],
+      termsHistoryIds: [],
+      monthlyChargeIds: [],
+      paymentIds: [],
+      orphanTenantIds: [],
+      unitFieldDefinitionIds: [uB1Def.id],
+      unitFieldValueIds: [valB1Global, valB1Unit],
+      nextSettings: state.settings,
+    });
+
+    state = await loadAllAppData();
+    expect(state.properties.map((p) => p.id)).toEqual(['prop_1']);
+    expect(state.units.some((u) => u.id === 'unit_b1')).toBe(false);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uB1Def.id)).toBe(false);
+    expect(state.unitFieldValues.some((v) => v.unitId === 'unit_b1')).toBe(false);
+    expect(state.unitFieldDefinitions.some((d) => d.id === gDef.id)).toBe(true);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uA1Def.id)).toBe(true);
+    expect(state.unitFieldDefinitions.some((d) => d.id === uA2Def.id)).toBe(true);
+  });
 });
